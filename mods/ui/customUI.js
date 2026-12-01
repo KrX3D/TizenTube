@@ -217,6 +217,8 @@ function applyPatches() {
     // changes for them.
     if (configRead('enablePatchingVideoPlayer') || anyPlayerButtonHidden()) {
         YtlrPlayerActionsContainer.prototype = origMethod.prototype;
+        // internalsCheck.js reads YouTube's names from this, not the wrapper.
+        YtlrPlayerActionsContainer.__ttOriginal = origMethod;
         window._yttv[methods[0]] = YtlrPlayerActionsContainer;
     }
 }
