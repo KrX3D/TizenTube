@@ -543,7 +543,7 @@ function connectToDebugger(host, port, args, relayLog, sessionId, attempt, probe
                     _injectedSession = false;
                     // The app is still running in debug mode on this port, so
                     // the connection can simply be opened again — no relaunch.
-                    reattach(host, port, relayLog, sessionId, () => modFilePromise, 0);
+                    reattach(host, port, relayLog, sessionId, () => currentModFile(), 0);
                 }
             });
 
@@ -744,6 +744,16 @@ function connectToDebugger(host, port, args, relayLog, sessionId, attempt, probe
                     });
                 });
             })();
+            // modFilePromise settles once, so when the kept copy won the race
+            // every later context of this session got that old copy too, even
+            // after the CDN had delivered the new one a second later. Seen on
+            // the 6.5 TV: kept 1.31.800 won by 1 s at 09:00, 1.31.840 arrived
+            // at 09:00:14, and both wake reloads that day (10:19, 13:18) still
+            // injected 1.31.800. Later contexts (reloads, reattach) now take
+            // the network copy once it is there.
+            let networkModFileText = null;
+            networkModFile.then((text) => { networkModFileText = text; }, () => { });
+            const currentModFile = () => modFilePromise.then((modFile) => networkModFileText || modFile);
 
             client.on('Runtime.executionContextCreated', m => {
                 // Matches TizenBrew's own debugger.js: only inject into the
@@ -768,7 +778,7 @@ function connectToDebugger(host, port, args, relayLog, sessionId, attempt, probe
                 // the safety net as "CDP disconnected before injection
                 // succeeded" and relaunched the app, ten times over.
                 if (auxData.isDefault === false) return;
-                modFilePromise.then(modFile => {
+                currentModFile().then(modFile => {
                     // Marker so the userscript can tell it's running under this
                     // standalone app even though this path loads real youtube.com
                     // directly (window.location.hostname isn't 'localhost' here,

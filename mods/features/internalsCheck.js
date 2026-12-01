@@ -57,9 +57,13 @@ function yttvValues() {
     }
 }
 
+// A function TizenTube replaced with its own wrapper (customUI.js does this
+// to the player container) is checked by the original it wraps; the
+// wrapper's own source has none of YouTube's names, which reported the
+// container missing on every first video.
 function source(fn) {
     try {
-        return Function.prototype.toString.call(fn);
+        return Function.prototype.toString.call((fn && fn.__ttOriginal) || fn);
     } catch (_) {
         return '';
     }
