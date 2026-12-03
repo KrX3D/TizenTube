@@ -271,6 +271,8 @@
                         "subtitle": "Lege fest, wie lange (in Sekunden) das Video pausiert wird, wenn die Bildrate angepasst wird"
                     },
                     "codecAny": "Beliebig",
+                    "resumeFix": "Immer dort fortsetzen, wo du aufgehört hast",
+                    "resumeFixSubtitle": "Auch bei Kacheln, die geladen wurden, bevor du das Video gesehen hast, und sonst an der alten Stelle starten",
                     "qualityAuto": "Automatisch",
                     "finishTime": "Endzeit des Videos anzeigen",
                     "stopAtPlaylistEnd": "Am Ende einer Playlist anhalten",

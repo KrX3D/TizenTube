@@ -1,5 +1,6 @@
 import { configWrite, configRead } from './config.js';
 import { enablePip } from './features/pictureInPicture.js';
+import { applyRememberedPosition } from './features/resumePosition.js';
 import modernUI, { optionShow } from './ui/settings.js';
 import { speedSettings } from './ui/speedUI.js';
 import { showToast, buttonItem } from './ui/ytUI.js';
@@ -287,6 +288,9 @@ export function patchResolveCommand() {
                         page: window.__ttLastDetectedPage || null,
                         playlistId: cmd.watchEndpoint.playlistId || null,
                     });
+                    // A tile from a page loaded before this video was
+                    // watched carries a stale resume time.
+                    applyRememberedPosition(cmd.watchEndpoint);
                     window.isPipPlaying = false;
                     const ytlrPlayerContainer = document.querySelector('ytlr-player-container');
                     ytlrPlayerContainer.style.removeProperty('z-index');

@@ -107,6 +107,8 @@ const defaultConfig = {
   enablePaidPromotionOverlay: false,
   speedSettingsIncrement: 0.25,
   preferredVideoCodec: 'any',
+  // Resume from the last watched position on tiles loaded before watching (resumePosition.js)
+  enableResumeFix: true,
   launchToOnStartup: null,
   reloadHomeOnStartup: true,
   // Startup check that toasts icon/internal names YouTube renamed or removed

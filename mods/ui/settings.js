@@ -270,6 +270,12 @@ export default function modernUI(update, parameters) {
                     menuHeader: t('settings.options.groups.playbackControls'),
                     options: [
                         {
+                            name: t('settings.options.videoPlayer.options.resumeFix'),
+                            subtitle: t('settings.options.videoPlayer.options.resumeFixSubtitle'),
+                            icon: 'TIMER',
+                            value: 'enableResumeFix'
+                        },
+                        {
                             name: t('settings.options.videoPlayer.options.instantSeek.title'),
                             icon: 'SKIP_NEXT',
                             value: null,
