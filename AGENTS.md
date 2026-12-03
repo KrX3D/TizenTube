@@ -287,6 +287,12 @@ What is still open (as of 2026-11-19):
 - **Host PC IP must stay `127.0.0.1`** for the CDP path and for
   TizenBrew/TizenBrewInstaller, so `sdb` from a PC cannot connect to the
   TVs.
+- **Debug launch with no answer (6.5, 2026-12-03).** After an update over a
+  debug session still running from standby, `shell:0 debug` went unanswered
+  on every try, through reinstall and reboot; opening TizenBrew Installer
+  cleared it. `injector.js` now sends `shell:0 kill <appId>` before the next
+  launch after a silent one (`_debugShellSilent`). Untested on a stuck TV:
+  look for `shell:0 kill raw response` in the log next time.
 - **Q-Symphony 5.1 audio** is a deferred feature, see the end of this
   section.
 

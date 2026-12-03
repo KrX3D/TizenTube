@@ -40,6 +40,18 @@ const RETRY_DELAY_MS = 750;
 // Silence is therefore handled by the ordinary session machinery again: the
 // 20s safety net notices, retryOrGiveUp counts it as one attempt, and the app
 // is relaunched once per attempt rather than eight times.
+//
+// When an attempt ended with no answer at all to `shell:0 debug`, the next one
+// first asks the TV to stop the app (`shell:0 kill <appId>`), then launches it.
+// Seen on the 6.5 TV (Dec 3): after the TV woke with an old debug session still
+// running and the app was updated over it, every `shell:0 debug` went
+// unanswered, across reinstall and reboot. Opening another app (TizenBrew
+// Installer, whose service never touches sdb unless it installs) cleared it,
+// which points at a stuck app instance rather than at sdb itself. Same app id
+// as the debug launch, so the services of this package are not touched.
+// Untested on a stuck TV; the raw answer is logged to find out whether it helps.
+let _debugShellSilent = false;
+const KILL_ANSWER_WAIT_MS = 3000;
 
 // On this path the page is real https://youtube.com, so a page-initiated
 // fetch to http://localhost:8099 (logServer.js's normal standalone relay) is
@@ -1209,60 +1221,117 @@ function startDebugger(args, relayLog, sessionId, attempt) {
             // isConnecting=true in startDebugger for why it stays true
             // across every retry in this session, only going false at the
             // two true terminal points (success, or actually giving up).
-            const safetyTimeout = setTimeout(() => {
-                if (sessionId !== _activeSessionId) return;
-                if (typeof relayLog === 'function') {
-                    relayLog({ ts: new Date().toISOString(), level: 'ERROR', context: 'Injector', message: 'Safety-net timeout: no debug shell response or CDP connection within 20s' });
+            const appId = `${packageId}.TizenTubeStandalone`;
+            const launch = () => {
+                if (sessionId !== _activeSessionId) {
+                    try { client._stream.end(); } catch (e) { }
+                    return;
                 }
-                retryOrGiveUp(sessionId, attempt, args, relayLog, 'safety-net 20s timeout');
-            }, 20000);
+                let shellAnswered = false;
+                const safetyTimeout = setTimeout(() => {
+                    if (sessionId !== _activeSessionId) return;
+                    if (!shellAnswered) _debugShellSilent = true;
+                    if (typeof relayLog === 'function') {
+                        relayLog({ ts: new Date().toISOString(), level: 'ERROR', context: 'Injector', message: `Safety-net timeout: ${shellAnswered ? 'no CDP connection' : 'no answer to shell:0 debug'} within 20s` });
+                    }
+                    retryOrGiveUp(sessionId, attempt, args, relayLog, 'safety-net 20s timeout');
+                }, 20000);
 
-            // Always end this ADB stream, whether or not the debug line
-            // ever appears — previously only happened inside the
-            // dataString.includes('debug') branch, leaving the stream open
-            // indefinitely on any attempt where that never matched. An ADB
-            // host connection never released is exactly the kind of leak
-            // that could starve later debug-session attempts, from this
-            // app or (if it's a shared, per-device resource) any other.
-            let streamEnded = false;
-            const endStreamOnce = () => {
-                if (streamEnded) return;
-                streamEnded = true;
-                try { client._stream.end(); } catch (e) { }
-            };
-            const streamEndFallback = setTimeout(endStreamOnce, 5000);
+                // Always end this ADB stream, whether or not the debug line
+                // ever appears — previously only happened inside the
+                // dataString.includes('debug') branch, leaving the stream open
+                // indefinitely on any attempt where that never matched. An ADB
+                // host connection never released is exactly the kind of leak
+                // that could starve later debug-session attempts, from this
+                // app or (if it's a shared, per-device resource) any other.
+                let streamEnded = false;
+                const endStreamOnce = () => {
+                    if (streamEnded) return;
+                    streamEnded = true;
+                    try { client._stream.end(); } catch (e) { }
+                };
+                const streamEndFallback = setTimeout(endStreamOnce, 5000);
 
-            noteProgress();
-            const shellCmd = client.createStream(`shell:0 debug ${packageId}.TizenTubeStandalone${isTizen3 ? ' 0' : ''}`);
-
-
-            shellCmd.on('error', (err) => {
-                if (typeof relayLog === 'function') {
-                    relayLog({ ts: new Date().toISOString(), level: 'ERROR', context: 'Injector', message: `shell:0 debug stream error: ${err && err.stack || err}` });
-                }
-                clearTimeout(safetyTimeout);
-                endStreamOnce();
-                retryOrGiveUp(sessionId, attempt, args, relayLog, `shell stream error: ${err && err.message || err}`);
-            });
-            shellCmd.on('data', (data) => {
                 noteProgress();
-                const dataString = data.toString();
-                // Always log the raw response — previously only logged (and
-                // acted on) when it contained 'debug'; anything else (an
-                // error from the device's wascmd dispatcher, an empty/
-                // unexpected reply, a package-id mismatch after a reinstall)
-                // was silently dropped, with no way to ever see it.
-                if (typeof relayLog === 'function') {
-                    relayLog({ ts: new Date().toISOString(), level: 'INFO', context: 'Injector', message: `shell:0 debug raw response: ${JSON.stringify(dataString.slice(0, 500))}` });
-                }
-                if (dataString.includes('debug')) {
-                    const port = Number(dataString.substr(dataString.indexOf(':') + 1, 6).replace(' ', ''));
-                    try { if (_portStore && port) _portStore.write({ host: res.ip, port: port }); } catch (e) { }
+                const shellCmd = client.createStream(`shell:0 debug ${appId}${isTizen3 ? ' 0' : ''}`);
+
+
+                shellCmd.on('error', (err) => {
+                    if (typeof relayLog === 'function') {
+                        relayLog({ ts: new Date().toISOString(), level: 'ERROR', context: 'Injector', message: `shell:0 debug stream error: ${err && err.stack || err}` });
+                    }
                     clearTimeout(safetyTimeout);
-                    connectToDebugger(res.ip, port, args, relayLog, sessionId, attempt);
-                    clearTimeout(streamEndFallback);
-                    setTimeout(endStreamOnce, 1000);
+                    endStreamOnce();
+                    retryOrGiveUp(sessionId, attempt, args, relayLog, `shell stream error: ${err && err.message || err}`);
+                });
+                shellCmd.on('data', (data) => {
+                    noteProgress();
+                    shellAnswered = true;
+                    _debugShellSilent = false;
+                    const dataString = data.toString();
+                    // Always log the raw response — previously only logged (and
+                    // acted on) when it contained 'debug'; anything else (an
+                    // error from the device's wascmd dispatcher, an empty/
+                    // unexpected reply, a package-id mismatch after a reinstall)
+                    // was silently dropped, with no way to ever see it.
+                    if (typeof relayLog === 'function') {
+                        relayLog({ ts: new Date().toISOString(), level: 'INFO', context: 'Injector', message: `shell:0 debug raw response: ${JSON.stringify(dataString.slice(0, 500))}` });
+                    }
+                    if (dataString.includes('debug')) {
+                        const port = Number(dataString.substr(dataString.indexOf(':') + 1, 6).replace(' ', ''));
+                        try { if (_portStore && port) _portStore.write({ host: res.ip, port: port }); } catch (e) { }
+                        clearTimeout(safetyTimeout);
+                        connectToDebugger(res.ip, port, args, relayLog, sessionId, attempt);
+                        clearTimeout(streamEndFallback);
+                        setTimeout(endStreamOnce, 1000);
+                    }
+                });
+            };
+
+            if (!_debugShellSilent) {
+                launch();
+                return;
+            }
+            // The last attempt got no answer at all: stop the app first, then
+            // launch it (see _debugShellSilent at the top of this file).
+            if (typeof relayLog === 'function') {
+                relayLog({ ts: new Date().toISOString(), level: 'WARN', context: 'Injector', message: `Last shell:0 debug got no answer; requesting shell:0 kill ${appId} before launching again` });
+            }
+            let launched = false;
+            const launchOnce = () => {
+                if (launched) return;
+                launched = true;
+                clearTimeout(killWait);
+                launch();
+            };
+            const killWait = setTimeout(() => {
+                if (typeof relayLog === 'function') {
+                    relayLog({ ts: new Date().toISOString(), level: 'WARN', context: 'Injector', message: `shell:0 kill: no answer within ${KILL_ANSWER_WAIT_MS}ms, launching anyway` });
                 }
+                launchOnce();
+            }, KILL_ANSWER_WAIT_MS);
+            let killCmd;
+            try {
+                killCmd = client.createStream(`shell:0 kill ${appId}`);
+            } catch (e) {
+                if (typeof relayLog === 'function') {
+                    relayLog({ ts: new Date().toISOString(), level: 'ERROR', context: 'Injector', message: `shell:0 kill could not be sent: ${e && e.message || e}` });
+                }
+                launchOnce();
+                return;
+            }
+            killCmd.on('error', (err) => {
+                if (typeof relayLog === 'function') {
+                    relayLog({ ts: new Date().toISOString(), level: 'ERROR', context: 'Injector', message: `shell:0 kill stream error: ${err && err.message || err}` });
+                }
+                launchOnce();
+            });
+            killCmd.on('data', (data) => {
+                if (typeof relayLog === 'function') {
+                    relayLog({ ts: new Date().toISOString(), level: 'INFO', context: 'Injector', message: `shell:0 kill raw response: ${JSON.stringify(data.toString().slice(0, 500))}` });
+                }
+                // Give the TV a moment to actually tear the app down.
+                setTimeout(launchOnce, 1000);
             });
         });
 
