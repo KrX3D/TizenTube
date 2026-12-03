@@ -107,6 +107,8 @@ const defaultConfig = {
   enablePaidPromotionOverlay: false,
   speedSettingsIncrement: 0.25,
   preferredVideoCodec: 'any',
+  // Allow HDR streams; off plays the SDR version of HDR videos (hdr.js)
+  enableHdr: true,
   launchToOnStartup: null,
   reloadHomeOnStartup: true,
   // Startup check that toasts icon/internal names YouTube renamed or removed
