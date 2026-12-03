@@ -280,6 +280,8 @@
                         "subtitle": "Set the duration (in seconds) to pause video playback when adjusting frame rate"
                     },
                     "codecAny": "Any",
+                    "enableHdr": "Allow HDR",
+                    "enableHdrSubtitle": "Turn off to play the normal (SDR) version of HDR videos, for example if they look too dark. Applies to the next video",
                     "qualityAuto": "Auto",
                     "finishTime": "Show When the Video Will End",
                     "stopAtPlaylistEnd": "Stop at the End of a Playlist",

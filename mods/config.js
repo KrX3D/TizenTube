@@ -107,13 +107,15 @@ const defaultConfig = {
   enablePaidPromotionOverlay: false,
   speedSettingsIncrement: 0.25,
   preferredVideoCodec: 'any',
-  // Remember search queries for Settings > Navigation > Recent Searches (recentSearches.js)
-  enableRecentSearches: true,
+  // Allow HDR streams; off plays the SDR version of HDR videos (hdr.js)
+  enableHdr: true,
   launchToOnStartup: null,
   reloadHomeOnStartup: true,
   // Startup check that toasts icon/internal names YouTube renamed or removed
   // (mods/features/internalsCheck.js). Silent when everything is found.
   enableInternalsCheck: true,
+  // Remember search queries for Settings > Navigation > Recent Searches (recentSearches.js)
+  enableRecentSearches: true,
   // Standalone app only: TizenTube's row on the TV home bar (Smart Hub
   // Preview, TVs up to 2021). Counts per section; 0 leaves a section out.
   homeBarPreviewEnabled: true,

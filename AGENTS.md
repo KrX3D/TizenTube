@@ -140,7 +140,7 @@ scripts/npm-cleanup/          # local `npm unpublish` of old versions, with a 2F
 | `updater.js` | Checks for and applies TizenTube updates. |
 | `moreSubtitles.js` | Adds extra subtitle language options. |
 | `preferredVideoQuality.js` | Applies `preferredVideoQuality`/`videoPreferredCodec` on playback start. |
-| `recentSearches.js` | `enableRecentSearches` (default on; ported from upstream #782): keeps the last 20 queries taken from `/youtubei/v1/search` request bodies (XHR and fetch) in localStorage `ytaf-recent-searches`; Settings > Navigation > Recent Searches runs one again via `searchEndpoint`. No colour key (yellow = debug console, blue = speed). |
+| `hdr.js` | "Allow HDR" (`enableHdr`, default on; ported from upstream #784). Off: `MediaSource.isTypeSupported` answers false for HDR types and HDR video formats are dropped from `streamingData.adaptiveFormats` while an SDR video format is left. Logs `hdr.removed` / `hdr.keptNoSdr`. |
 | `autoFrameRate.js` | Matches TV frame rate to video (Tizen-specific `h5vcc.tizentube.SetFrameRate` API when available). |
 | `userAgentSpoofing.js` | UA string overrides. |
 | `enableFeatures.js` | Force-enables YouTube features normally gated because YT treats the TV as a low-end device. |
@@ -159,6 +159,7 @@ scripts/npm-cleanup/          # local `npm unpublish` of old versions, with a 2F
 | `subscriptionAgeSort.js` | Called from `consolidateShelves` (hideWatched.js) on Subscriptions: sorts the pooled videos newest first by the age line on the tile ("vor 22 Stunden", "3 days ago"; de/en only), because the first row ("Relevanteste") is sorted by relevance and would otherwise fill the top rows out of order. Tiles without a readable age take their predecessor's age; stable sort. Sorts within one response (plus carryover), not across continuation batches. Logs `consolidate.sortByAge`. |
 | `internalsCheck.js` | Startup check (`enableInternalsCheck`, default on): once `resolveCommand` exists plus 10s, looks up every icon name TizenTube uses (its own `ICONS` list) in the app's icon registry (the big string-valued `Map` on `_yttv`) and the internals other modules find by string (`resolveCommand`, InnerTube `mappings`, `_yttv` `JSON.parse`, `ENABLE_PREVIEWS_WITH_SOUND`, `this.actionName`); once the first video plays (not when the `<video>` element appears, which YouTube TV has from start), the player container `customUI.js` patches and its button groups. Shows one toast per phase listing missing names, silent otherwise; logs under `internals.`. **Add new icon names to `ICONS` when you use them**, or they go unchecked. |
 | `injectorAlive.js` | CDP path only: `checkInjector()` waits for a fresh `window.__ttInjectorSeenAt` stamp (set by `injector.js`'s log poll every 2 s) and answers alive/gone/unknown. `resumeAfterSuspend.js` skips its wake reload when the injector is gone (a reload would bring back YouTube without the mod) and asks the user to reopen TizenTube. 'unknown' (proxy path, or a service older than the stamp) keeps the old behaviour. When the injected session's CDP connection drops, `injector.js` `reattach()` reconnects to the same debug port every 3 s (no relaunch), skips contexts that already carry the mod (`window.__ttStandalone`), and injects new ones; the page waits up to 15 s for that before giving up. Also logs once whether the page can use `tizen.application` (`standalone.pageApis`). If the injector is still gone, `requestServiceRestart()` starts the service with app-control data `ttReattach` (only possible where the page has `tizen.application`); `standalone/service/index.js` `onRequest` then calls `injector.reattachSaved()`, which reconnects to the debug port saved in `tt-debug-port.json` at each debug launch. The reopen toast is the last fallback. |
+| `recentSearches.js` | `enableRecentSearches` (default on; ported from upstream #782): keeps the last 20 queries taken from `/youtubei/v1/search` request bodies (XHR and fetch) in localStorage `ytaf-recent-searches`; Settings > Navigation > Recent Searches runs one again via `searchEndpoint`. No colour key (yellow = debug console, blue = speed). |
 | `visualConsole.js` | On-screen debug console (`enableDebugConsole`) — shows version via `../../package.json`, executes commands via `resolveCommand`. |
 
 ## UI map (`mods/ui/*.js`)
@@ -893,7 +894,8 @@ before assuming one hook is enough.
 `customGuideAction.js` each wrap `JSON.parse`, in that order (set by the import
 order in `userScript.js`). Every wrapper calls through to whatever it captured
 as the original, so they compose — but an early `return` added to any of them
-silently swallows every wrapper installed before it.
+silently swallows every wrapper installed before it. `hdr.js` wraps it too
+(no early return; only touches `streamingData`).
 
 `captionStylePersistence.js` independently wraps `resolveCommand` alongside
 `resolveCommand.js`'s own patch. Same rule applies.

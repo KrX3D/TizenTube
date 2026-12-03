@@ -1,6 +1,5 @@
 import { configWrite, configRead } from './config.js';
 import { enablePip } from './features/pictureInPicture.js';
-import { showRecentSearches, clearRecentSearches } from './features/recentSearches.js';
 import modernUI, { optionShow } from './ui/settings.js';
 import { speedSettings } from './ui/speedUI.js';
 import { showToast, buttonItem } from './ui/ytUI.js';
@@ -28,6 +27,7 @@ import {
 } from './features/hideWatchedExemptions.js';
 import { lockupVideoId } from './features/lockupViewModel.js';
 import { appendFileOnlyLog } from './features/hideWatched.js';
+import { showRecentSearches, clearRecentSearches } from './features/recentSearches.js';
 import { t } from 'i18next';
 
 
