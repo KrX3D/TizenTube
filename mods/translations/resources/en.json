@@ -1,4 +1,13 @@
 {
+    "recentSearches": {
+        "title": "Recent Searches",
+        "subtitle": "Select one to search again",
+        "empty": "No recent searches yet",
+        "clear": "Clear Recent Searches",
+        "cleared": "Recent searches cleared",
+        "remember": "Remember Recent Searches",
+        "rememberSubtitle": "Keeps your last 20 searches on this TV only"
+    },
     "__contributors": [
         "reisxd"
     ],

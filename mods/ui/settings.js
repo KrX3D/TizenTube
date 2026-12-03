@@ -874,6 +874,22 @@ export default function modernUI(update, parameters) {
             menuId: 'tt-group-navigation',
             menuHeader: t('settings.options.groups.navigation'),
             options: [
+                configRead('enableRecentSearches') ? {
+                    name: t('recentSearches.title'),
+                    icon: 'SEARCH',
+                    value: null,
+                    action: {
+                        customAction: {
+                            action: 'SHOW_RECENT_SEARCHES'
+                        }
+                    }
+                } : null,
+                {
+                    name: t('recentSearches.remember'),
+                    subtitle: t('recentSearches.rememberSubtitle'),
+                    icon: 'SEARCH_HISTORY',
+                    value: 'enableRecentSearches'
+                },
                 {
                     name: t('settings.options.groups.sidebar'),
                     icon: 'LIST',

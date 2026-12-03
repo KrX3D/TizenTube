@@ -1,4 +1,13 @@
 {
+    "recentSearches": {
+        "title": "Letzte Suchen",
+        "subtitle": "Wähle eine aus, um erneut zu suchen",
+        "empty": "Noch keine Suchen",
+        "clear": "Letzte Suchen löschen",
+        "cleared": "Letzte Suchen gelöscht",
+        "remember": "Letzte Suchen merken",
+        "rememberSubtitle": "Speichert deine letzten 20 Suchen nur auf diesem Fernseher"
+    },
     "__contributors": [
         "CrazyWolf13"
     ],
