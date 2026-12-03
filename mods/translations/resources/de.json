@@ -271,6 +271,8 @@
                         "subtitle": "Lege fest, wie lange (in Sekunden) das Video pausiert wird, wenn die Bildrate angepasst wird"
                     },
                     "codecAny": "Beliebig",
+                    "enableHdr": "HDR erlauben",
+                    "enableHdrSubtitle": "Ausschalten, um HDR-Videos in der normalen (SDR-)Version abzuspielen, z. B. wenn sie zu dunkel wirken. Gilt ab dem nächsten Video",
                     "qualityAuto": "Automatisch",
                     "finishTime": "Endzeit des Videos anzeigen",
                     "stopAtPlaylistEnd": "Am Ende einer Playlist anhalten",

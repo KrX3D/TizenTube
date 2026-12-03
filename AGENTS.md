@@ -140,6 +140,7 @@ scripts/npm-cleanup/          # local `npm unpublish` of old versions, with a 2F
 | `updater.js` | Checks for and applies TizenTube updates. |
 | `moreSubtitles.js` | Adds extra subtitle language options. |
 | `preferredVideoQuality.js` | Applies `preferredVideoQuality`/`videoPreferredCodec` on playback start. |
+| `hdr.js` | "Allow HDR" (`enableHdr`, default on; ported from upstream #784). Off: `MediaSource.isTypeSupported` answers false for HDR types and HDR video formats are dropped from `streamingData.adaptiveFormats` while an SDR video format is left. Logs `hdr.removed` / `hdr.keptNoSdr`. |
 | `autoFrameRate.js` | Matches TV frame rate to video (Tizen-specific `h5vcc.tizentube.SetFrameRate` API when available). |
 | `userAgentSpoofing.js` | UA string overrides. |
 | `enableFeatures.js` | Force-enables YouTube features normally gated because YT treats the TV as a low-end device. |
@@ -892,7 +893,8 @@ before assuming one hook is enough.
 `customGuideAction.js` each wrap `JSON.parse`, in that order (set by the import
 order in `userScript.js`). Every wrapper calls through to whatever it captured
 as the original, so they compose — but an early `return` added to any of them
-silently swallows every wrapper installed before it.
+silently swallows every wrapper installed before it. `hdr.js` wraps it too
+(no early return; only touches `streamingData`).
 
 `captionStylePersistence.js` independently wraps `resolveCommand` alongside
 `resolveCommand.js`'s own patch. Same rule applies.
