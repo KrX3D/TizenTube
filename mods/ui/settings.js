@@ -223,6 +223,12 @@ export default function modernUI(update, parameters) {
                             })
                         },
                         {
+                            name: t('settings.options.videoPlayer.options.enableHdr'),
+                            subtitle: t('settings.options.videoPlayer.options.enableHdrSubtitle'),
+                            icon: 'VIDEO_QUALITY',
+                            value: 'enableHdr'
+                        },
+                        {
                             name: t('settings.options.videoPlayer.options.spoofViewport.title'),
                             icon: 'VIDEO_QUALITY',
                             value: null,

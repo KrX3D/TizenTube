@@ -107,6 +107,8 @@ const defaultConfig = {
   enablePaidPromotionOverlay: false,
   speedSettingsIncrement: 0.25,
   preferredVideoCodec: 'any',
+  // Allow HDR streams; off plays the SDR version of HDR videos (hdr.js)
+  enableHdr: true,
   // Resume from the last watched position on tiles loaded before watching (resumePosition.js)
   enableResumeFix: true,
   launchToOnStartup: null,
