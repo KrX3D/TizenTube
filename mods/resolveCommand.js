@@ -1,5 +1,6 @@
 import { configWrite, configRead } from './config.js';
 import { enablePip } from './features/pictureInPicture.js';
+import { showRecentSearches, clearRecentSearches } from './features/recentSearches.js';
 import modernUI, { optionShow } from './ui/settings.js';
 import { speedSettings } from './ui/speedUI.js';
 import { showToast, buttonItem } from './ui/ytUI.js';
@@ -545,6 +546,13 @@ function customAction(action, parameters) {
             }, () => showToast('TizenTube', t('toasts.markWatchedFailed')));
             break;
         }
+        case 'SHOW_RECENT_SEARCHES':
+            showRecentSearches();
+            break;
+        case 'CLEAR_RECENT_SEARCHES':
+            clearRecentSearches();
+            showToast(t('recentSearches.title'), t('recentSearches.cleared'));
+            break;
         case 'SHOW_HIDE_WATCHED_EXEMPTIONS':
             showHideWatchedExemptions('hideWatchedExemptions');
             break;
