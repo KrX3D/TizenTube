@@ -273,6 +273,8 @@
                     "codecAny": "Beliebig",
                     "enableHdr": "HDR erlauben",
                     "enableHdrSubtitle": "Ausschalten, um HDR-Videos in der normalen (SDR-)Version abzuspielen, z. B. wenn sie zu dunkel wirken. Gilt ab dem nächsten Video",
+                    "resumeFix": "Immer dort fortsetzen, wo du aufgehört hast",
+                    "resumeFixSubtitle": "Auch bei Kacheln, die geladen wurden, bevor du das Video gesehen hast, und sonst an der alten Stelle starten",
                     "qualityAuto": "Automatisch",
                     "finishTime": "Endzeit des Videos anzeigen",
                     "stopAtPlaylistEnd": "Am Ende einer Playlist anhalten",

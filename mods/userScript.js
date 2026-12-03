@@ -22,6 +22,7 @@ import "./features/updater.js";
 import "./features/pictureInPicture.js";
 import "./features/preferredVideoQuality.js";
 import "./features/hdr.js";
+import "./features/resumePosition.js";
 import "./features/bixbyMicFix.js";
 import "./features/instantSeek.js";
 import "./features/remainingTime.js";

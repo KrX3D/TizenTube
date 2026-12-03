@@ -141,6 +141,7 @@ scripts/npm-cleanup/          # local `npm unpublish` of old versions, with a 2F
 | `moreSubtitles.js` | Adds extra subtitle language options. |
 | `preferredVideoQuality.js` | Applies `preferredVideoQuality`/`videoPreferredCodec` on playback start. |
 | `hdr.js` | "Allow HDR" (`enableHdr`, default on; ported from upstream #784). Off: `MediaSource.isTypeSupported` answers false for HDR types and HDR video formats are dropped from `streamingData.adaptiveFormats` while an SDR video format is left. Logs `hdr.removed` / `hdr.keptNoSdr`. |
+| `resumePosition.js` | `enableResumeFix` (default on; ported from upstream #781): keeps the last position per video in localStorage `ytaf-resume-positions` (from `<video>` events, filtered through `playbackProgress.js` `mainVideoId()` so ads/previews don't count; dropped near the end) and raises `watchEndpoint.startTimeSeconds` in `resolveCommand.js`, so tiles loaded before watching resume correctly. Logs `resumePosition.applied`. |
 | `autoFrameRate.js` | Matches TV frame rate to video (Tizen-specific `h5vcc.tizentube.SetFrameRate` API when available). |
 | `userAgentSpoofing.js` | UA string overrides. |
 | `enableFeatures.js` | Force-enables YouTube features normally gated because YT treats the TV as a low-end device. |

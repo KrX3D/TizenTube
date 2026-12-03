@@ -273,6 +273,8 @@
                     "codecAny": "Any",
                     "enableHdr": "Allow HDR",
                     "enableHdrSubtitle": "Turn off to play the normal (SDR) version of HDR videos, for example if they look too dark. Applies to the next video",
+                    "resumeFix": "Always Resume Where You Left Off",
+                    "resumeFixSubtitle": "Also on tiles loaded before you watched the video, which otherwise start from their old position",
                     "qualityAuto": "Auto",
                     "finishTime": "Show When the Video Will End",
                     "stopAtPlaylistEnd": "Stop at the End of a Playlist",

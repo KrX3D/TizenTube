@@ -109,6 +109,8 @@ const defaultConfig = {
   preferredVideoCodec: 'any',
   // Allow HDR streams; off plays the SDR version of HDR videos (hdr.js)
   enableHdr: true,
+  // Resume from the last watched position on tiles loaded before watching (resumePosition.js)
+  enableResumeFix: true,
   launchToOnStartup: null,
   reloadHomeOnStartup: true,
   // Startup check that toasts icon/internal names YouTube renamed or removed
