@@ -81,6 +81,8 @@ const PREFIX_CATEGORY = {
 
   // Startup check for renamed icons/internals; on whenever 'other' is.
   internals: 'other',
+  // Rare (one banner per Home load at most) and its text is the point.
+  homeAlert: 'other',
   // The Subscriptions channel picker and its unfiltered fetch: one line per
   // opening, so on with 'other' rather than lost with 'filters'.
   subscriptionChannels: 'other', browseRaw: 'other',
