@@ -81,6 +81,9 @@ const PREFIX_CATEGORY = {
 
   // Startup check for renamed icons/internals; on whenever 'other' is.
   internals: 'other',
+  // The Subscriptions channel picker and its unfiltered fetch: one line per
+  // opening, so on with 'other' rather than lost with 'filters'.
+  subscriptionChannels: 'other', browseRaw: 'other',
 
   // Not label prefixes any real line uses: these are the names the two former
   // settings are read under, via isCategoryEnabled('playbackDiag.'). Without

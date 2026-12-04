@@ -6,6 +6,7 @@ import {
 } from '../features/subscriptionChannelFilter.js';
 import { appendFileOnlyLog, getItemTitle, getItemVideoId } from '../features/hideWatched.js';
 import { lockupSelectCommand } from '../features/lockupViewModel.js';
+import { fetchBrowseRaw } from '../features/playlistBatchCollect.js';
 import { t } from 'i18next';
 
 /**
@@ -79,19 +80,37 @@ function addName(names, name) {
   if (name && !names.some(n => n.toLowerCase() === name.toLowerCase())) names.push(name);
 }
 
+/**
+ * A page as YouTube sends it. Through the client, the response passes the
+ * parse hook, which drops watched videos and hidden channels: a feed watched
+ * mostly to the end then names almost no uploaders. The client is the
+ * fallback for when no browse request has been seen yet.
+ */
+async function browseUnfiltered(client, browseId, continuation, stats) {
+  const raw = await fetchBrowseRaw(continuation ? { continuation } : { browseId });
+  if (raw) { stats.raw++; return raw; }
+  stats.filtered++;
+  return browse(client, browseId, continuation);
+}
+
 async function loadChannels() {
   const client = innerTubeClient();
   const names = [];
-  const stats = { hasClient: !!client, fromChannelList: 0, fromTabs: 0, feedPages: 0, videos: 0, lookupsFailed: 0, fromUploaders: 0, known: 0, hidden: 0 };
+  const stats = {
+    hasClient: !!client, raw: 0, filtered: 0, channelListKeys: null, fromChannelList: 0, fromTabs: 0,
+    feedPages: 0, videos: 0, lookupsFailed: 0, fromUploaders: 0, known: 0, hidden: 0,
+  };
   if (client) {
     // The channel list, as youtube.com/feed/channels shows it.
-    const channels = await browse(client, 'FEchannels');
+    const channels = await browseUnfiltered(client, 'FEchannels', null, stats);
     if (channels) {
+      // Never matched a channel so far; its shape tells why.
+      stats.channelListKeys = Object.keys(channels.contents || channels).slice(0, 6);
       for (const name of channelTileNames(channels)) addName(names, name);
       for (const name of collectChannelTabs(channels, [], 0)) addName(names, name);
       stats.fromChannelList = names.length;
     }
-    let response = await browse(client, 'FEsubscriptions');
+    let response = await browseUnfiltered(client, 'FEsubscriptions', null, stats);
     if (response) {
       const before = names.length;
       for (const name of collectChannelTabs(response, [], 0)) addName(names, name);
@@ -109,7 +128,7 @@ async function loadChannels() {
       const token = continuationTokens(response, [], 0).find(tok => !used.has(tok));
       if (!token) break;
       used.add(token);
-      response = await browse(client, 'FEsubscriptions', token);
+      response = await browseUnfiltered(client, 'FEsubscriptions', token, stats);
     }
     stats.videos = ids.length;
     stats.lookupsFailed = await resolveUploaders(ids);
@@ -123,8 +142,11 @@ async function loadChannels() {
   before = names.length;
   for (const name of subscriptionHiddenChannels()) addName(names, name);
   stats.hidden = names.length - before;
-  names.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
-  appendFileOnlyLog('channelHider.subscriptions.list', Object.assign(stats, { channels: names.length }));
+  // Hidden ones first, so what was picked before is found without scrolling.
+  // Sorted once per opening: a toggle does not move a row.
+  names.sort((a, b) => (isHiddenOnSubscriptions(b) - isHiddenOnSubscriptions(a))
+    || a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  appendFileOnlyLog('subscriptionChannels.list', Object.assign(stats, { channels: names.length }));
   return names;
 }
 
@@ -162,7 +184,7 @@ function showSetting(settingType, parameters) {
     loadChannels()
       .then((names) => { _channels = names; render(false, 0); })
       .catch((err) => {
-        appendFileOnlyLog('channelHider.subscriptions.failed', { msg: String(err?.message || err) });
+        appendFileOnlyLog('subscriptionChannels.failed', { msg: String(err?.message || err) });
         _channels = subscriptionHiddenChannels().slice();
         render(false, 0);
       });

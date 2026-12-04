@@ -201,6 +201,43 @@ function _isBrowseUrl(url) {
   catch (_) { return false; }
 }
 
+// ── Unfiltered browse fetch ───────────────────────────────────────────────────
+// For callers that need a page as YouTube sends it. Going through the
+// InnerTube client runs the response through adblock.js's JSON.parse hook,
+// which removes watched videos and hidden channels: the Subscriptions channel
+// picker then saw 3 of ~60 videos on the 5.0 TV and none on the 6.5 TV.
+// Uses the same captured context/headers and saved parse as _collectAll.
+let _rawFetchActive = false;
+
+/** Resolves to the parsed, unfiltered response, or null when it cannot be fetched. */
+export function fetchBrowseRaw(payload) {
+  if (!_lastBrowseContext || !_lastBrowseUrl || !_nativeFetch) return Promise.resolve(null);
+  const opts = {
+    method: 'POST',
+    headers: Object.assign({ 'content-type': 'application/json' }, _lastBrowseHeaders || {}),
+    body: JSON.stringify(Object.assign({ context: _lastBrowseContext }, payload)),
+    credentials: 'include',
+    mode: 'cors',
+  };
+  let request;
+  // The fetch polyfill sends its XHR synchronously; the flag keeps the send
+  // hook below from treating it as one of YouTube's own requests.
+  _rawFetchActive = true;
+  try { request = _nativeFetch(_lastBrowseUrl, opts); }
+  catch (err) { request = Promise.reject(err); }
+  finally { _rawFetchActive = false; }
+  return request
+    .then(res => res.text())
+    .then((text) => {
+      const data = _nativeJSONParse(text);
+      return data && typeof data === 'object' && !data.error ? data : null;
+    })
+    .catch((err) => {
+      _log('browseRaw.failed', { err: String(err?.message || err) });
+      return null;
+    });
+}
+
 // ── Request body parsing ──────────────────────────────────────────────────────
 function _parseBody(options) {
   try {
@@ -890,7 +927,7 @@ if (typeof XMLHttpRequest !== 'undefined') {
     const url = this.__ttUrl;
 
     // Fast path: not a browse URL
-    if (!_isBrowseUrl(url)) return _origXHRSend.apply(this, arguments);
+    if (!_isBrowseUrl(url) || _rawFetchActive) return _origXHRSend.apply(this, arguments);
 
     // If background collect is running, let ALL XHRs through unchanged.
     // This covers _collectAll sub-requests (via _nativeFetch/polyfill) AND
