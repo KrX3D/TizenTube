@@ -81,6 +81,8 @@ const PREFIX_CATEGORY = {
 
   // Startup check for renamed icons/internals; on whenever 'other' is.
   internals: 'other',
+  // Rare (YouTube's alert boxes between rows) and its content is the point.
+  pageAlert: 'other',
   // The Subscriptions channel picker and its unfiltered fetch: one line per
   // opening, so on with 'other' rather than lost with 'filters'.
   subscriptionChannels: 'other', browseRaw: 'other',
@@ -238,6 +240,9 @@ const VERBATIM_LABELS = [
   // stripping the numbers those decisions were made on — including the element
   // count that turned out to be the thing worth knowing.
   'unwedge.',
+  // The whole alert box YouTube sent (pageAlertLog.js): its text and buttons
+  // are what the line exists for.
+  'pageAlert.',
 ];
 
 /**
