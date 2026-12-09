@@ -2,7 +2,7 @@
 
 // Remote access: a small page on the LAN (TCP 8098) for a notebook or phone.
 //
-// It shows the service's log live — without the PC receiver script — and,
+// It shows the service's log live — no PC-side receiver needed — and,
 // when separately switched on, runs JavaScript in the YouTube page for
 // testing. Port 8099 stays on 127.0.0.1: it is the YouTube proxy and must
 // never be reachable from the network.
@@ -95,8 +95,8 @@ function createRemoteAccess(opts) {
 
     function addLog(entry) {
         if (!entry || typeof entry !== 'object' || entry.__ttRemoteBuffered) return;
-        // Held entries pass relayLog twice (before and after the receiver is
-        // known); the mark keeps them from showing up twice here.
+        // The mark keeps an entry that reaches relayLog twice from showing up
+        // twice here.
         try { entry.__ttRemoteBuffered = true; } catch (e) { }
         let message = entry.message;
         if (typeof message !== 'string') {

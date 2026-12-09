@@ -148,8 +148,8 @@ function pollLogQueue(client, relayLog) {
     // Lower frequency (2s) and a smaller worst-case payload (logServer.js's
     // MAX_QUEUE) both reduce that per-poll cost.
     // A syslog problem is reported by the service through logServiceEvent,
-    // which relays to the PC receiver script — precisely the thing a syslog
-    // user does not have running. Push the message into the page instead, so
+    // which only reaches the remote access page, usually closed. Push the
+    // message into the page as well, so
     // the on-screen debug console shows it. Each distinct message goes once:
     // a syslog target that is down otherwise produces one per frame.
     const reportedSyslogProblems = new Set();
@@ -194,7 +194,7 @@ function pollLogQueue(client, relayLog) {
             // Older injected bundles returned a bare array of log entries.
             const entries = Array.isArray(drained) ? drained : (drained.logs || []);
             for (const entry of entries) {
-                relayLog(entry, entry.__ttLogHost, entry.__ttLogPort);
+                relayLog(entry);
             }
             if (!Array.isArray(drained) && typeof drained.homeBar === 'string' && _homeBarHooks && typeof _homeBarHooks.store === 'function') {
                 try { _homeBarHooks.store(drained.homeBar); } catch (e) { }

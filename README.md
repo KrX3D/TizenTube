@@ -186,8 +186,7 @@ it. The options live on their own settings page under Remote control.
 | Log Detail Level **(fork)** | Basic keeps each line short; Detailed keeps the full payloads |
 | Log Categories **(fork)** | Choose which parts log at all: navigation, ad blocking, Shorts, hide-watched, playlist loading, filters, shelves and tiles, thumbnails, player, and everything else |
 | Log Subscriptions Shelf Layout **(fork)** | One-off diagnostic that records how the Subscriptions page is laid out, for chasing a layout problem on a specific TV |
-| Syslog Output **(fork)** | Sends the same logs to a syslog server (an unRAID box, a router, anything that listens), with its own IP, port and connection test. Frames are RFC 5424, with the TV's model as the HOSTNAME field and `TizenTube` as APP-NAME, so a server that files by host writes one file per TV rather than one called after the page. A name typed into the settings overrides the model. Independent of the log server below, so one can be used without the other |
-| Remote Log Server **(fork)** | Streams logs to a PC receiver for on-device debugging, with a built-in connection test |
+| Syslog Output **(fork)** | Sends the same logs to a syslog server (an unRAID box, a router, anything that listens), with its own IP, port and connection test. Frames are RFC 5424, with the TV's model as the HOSTNAME field and `TizenTube` as APP-NAME, so a server that files by host writes one file per TV rather than one called after the page. A name typed into the settings overrides the model. Independent of Remote Access below, so one can be used without the other |
 | Remote Access **(fork, standalone only)** | A page on the TV's own address (port 8098) for a notebook or phone: the log live, filterable and downloadable, with no PC receiver needed. Optionally a JavaScript box that runs code in the YouTube page, for testing. Needs a 4-digit PIN; the QR code in Settings carries it. See [Network ports](#network-ports) |
 
 Missing something? [Request it](https://github.com/reisxd/TizenTube/issues/new).
@@ -199,7 +198,6 @@ What has to be allowed between VLANs (e.g. in UniFi) for each feature. Nothing h
 | Port | Direction | Used for | Needed when |
 | --- | --- | --- | --- |
 | TCP 8098 | notebook/phone → TV | **Remote Access** page (standalone app) at `http://<tv-ip>:8098/?pin=XXXX`: live log, copy, download, JavaScript console. Needs the 4-digit PIN; 10 wrong PINs lock that address out for 10 minutes. | Settings > Miscellaneous > Remote Access is on |
-| TCP 3030 (default, configurable) | TV → PC | **Remote Log Server**: logs pushed to `scripts/log-receiver/receiver.ps1` | Remote Logging is on and a receiver IP is set |
 | UDP 514 (default, configurable) | TV → syslog server | **Syslog Output** | Syslog Output is on |
 | TCP 8099 | TV only (127.0.0.1) | Standalone service and YouTube proxy. Bound to 127.0.0.1, **not reachable from the network**, no rule needed. | always (standalone) |
 

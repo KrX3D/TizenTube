@@ -6,7 +6,6 @@ import { speedSettings } from './ui/speedUI.js';
 import { showToast, buttonItem } from './ui/ytUI.js';
 import checkForUpdates from './features/updater.js';
 import { playlistContinue } from './features/playlistContinue.js';
-import { sendTestPing } from './features/logServer.js';
 import { showNumericEditor, saveNumericEditor, cancelNumericEditor } from './ui/numericEditor.js';
 import { sendSyslogTest } from './features/syslog.js';
 import { showRemoteAccessQr, newRemoteAccessPin } from './features/remoteAccess.js';
@@ -48,24 +47,6 @@ export function findFunction(funcName) {
         if (window._yttv[key] && window._yttv[key][funcName] && typeof window._yttv[key][funcName] === 'function') {
             return window._yttv[key][funcName];
         }
-    }
-}
-
-// Shared with speedUI.js's blue-button remote-log toggle, so both the
-// settings-menu "Test Log Server Connection" button and the shortcut show
-// the same wording for the same outcome.
-export function showLogServerTestToast(result) {
-    // The test now sends whether or not remote logging is enabled, so a
-    // disabled state is no longer a refusal — it just means the ping went out
-    // while ongoing logging stays off. Reported as its own message rather than
-    // the old "enable it first", which made the button useless for its main
-    // job: confirming the host and port before switching logging on.
-    if (!result.queued) {
-        showToast('TizenTube', t('settings.options.misc.options.logServer.testFailed'));
-    } else if (result.enabled) {
-        showToast('TizenTube', t('settings.options.misc.options.logServer.testQueued'));
-    } else {
-        showToast('TizenTube', t('settings.options.misc.options.logServer.testSentButOff'));
     }
 }
 
@@ -165,14 +146,6 @@ export function patchResolveCommand() {
                                     }
                                     configWrite(setting.clientSettingEnum.item, arr);
                                 } else configWrite(setting.clientSettingEnum.item, value);
-
-                                // Auto-verify the connection the moment Remote
-                                // Logging gets turned on from the settings menu,
-                                // instead of requiring a separate trip to the
-                                // "Test Log Server Connection" button.
-                                if (setting.clientSettingEnum.item === 'logServerEnabled' && value === true) {
-                                    showLogServerTestToast(sendTestPing());
-                                }
                             }
                         } else if (settings.clientSettingEnum.item === 'I18N_LANGUAGE') {
                             const lang = settings.stringValue;
@@ -649,17 +622,12 @@ function customAction(action, parameters) {
             break;
         case 'SYSLOG_TEST': {
             const result = sendSyslogTest();
-            // Mirrors the log server's test: a disabled output is no longer a
-            // refusal, so the outcomes are no-host, failed, sent, and
-            // sent-while-output-is-off.
+            // A disabled output is not a refusal, so the outcomes are
+            // no-host, failed, sent, and sent-while-output-is-off.
             if (result.noHost) showToast('TizenTube', t('settings.options.misc.options.syslog.testNoHost'));
             else if (!result.queued) showToast('TizenTube', t('settings.options.misc.options.syslog.testFailed'));
             else if (result.enabled) showToast('TizenTube', t('settings.options.misc.options.syslog.testQueued'));
             else showToast('TizenTube', t('settings.options.misc.options.syslog.testSentButOff'));
-            break;
-        }
-        case 'LOG_SERVER_TEST_PING': {
-            showLogServerTestToast(sendTestPing());
             break;
         }
         case 'REMOTE_ACCESS_SHOW':

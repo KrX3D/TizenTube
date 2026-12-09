@@ -99,18 +99,10 @@ function initVisualConsole() {
   };
 
   const addLog = (type, args) => {
-    // Previously gated entirely on enableDebugConsole/enableDebugLogging —
-    // meaning logServerEnabled (Remote Log Server) alone did nothing for
-    // regular console.* output, even though it's a completely separate
-    // setting. That left two disconnected log pipelines: console.* calls
-    // (visible on-screen, but never reached the PC) and the file-only
-    // stream used for things like parse.begin (reached the PC, but never
-    // shown on-screen) — user-reported confusion: the PC receiver showed
-    // different entries than the visual console. logServerEnabled now
-    // relays this exact same stream, independent of the visual flags below
-    // (which still control only the on-screen accumulation/rendering).
+    // The remote relay gets this same stream, independent of the visual
+    // flags below (which control only the on-screen accumulation/rendering).
     const wantsVisual = !!configRead('enableDebugConsole') || !!configRead('enableDebugLogging');
-    // Log server, or the remote access page open in a browser.
+    // The remote access page open in a browser.
     const wantsRemote = isLogRelayActive();
     // Syslog counts as a reason to do this work, which it did not before.
     // With only syslog switched on, this returned here and every console line

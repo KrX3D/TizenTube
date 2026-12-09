@@ -44,14 +44,8 @@
         // Earliest possible diagnostic hook — runs before the service is even
         // launched, so it can catch failures the service's own self-logging
         // never gets a chance to (e.g. launchAppControl's callback never
-        // firing at all). Same /tv-log target and payload shape as the
-        // service's own relayLog, so scripts/log-receiver/receiver.ps1 needs
-        // no changes.
-        // No address is written down here any more. index.html cannot read the
-        // page's settings — those live in localStorage on a different origin —
-        // so instead of carrying a constant it hands its lines to the service,
-        // which knows the receiver the user configured in the settings menu and
-        // persists it across restarts.
+        // firing at all). The lines go to the service, which keeps them for the
+        // remote access page (port 8098).
         //
         // The service is not listening yet when the first lines are produced, so
         // they are buffered and flushed as soon as it answers. Bounded, because
