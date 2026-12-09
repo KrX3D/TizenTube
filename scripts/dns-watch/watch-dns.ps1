@@ -40,17 +40,18 @@
 
     USAGE
 
-      pwsh -File watch-dns.ps1
-      pwsh -File watch-dns.ps1 -IntervalSeconds 10 -SlowMs 500
-      pwsh -File watch-dns.ps1 -Servers 192.168.90.200,192.168.90.220 -Control 1.1.1.1
+      pwsh -File watch-dns.ps1 -Servers 192.168.1.2,192.168.1.3
+      pwsh -File watch-dns.ps1 -Servers 192.168.1.2 -IntervalSeconds 10 -SlowMs 500
+      pwsh -File watch-dns.ps1 -Servers 192.168.1.2,192.168.1.3 -Control 1.1.1.1
 
     Ctrl-C to stop; it prints a summary per server on the way out.
 #>
 
 [CmdletBinding()]
 param(
-    # The resolvers under test. These are the ones the TVs are configured with.
-    [string[]]$Servers = @('192.168.90.200', '192.168.90.220'),
+    # The resolvers under test: the ones the TVs are configured with.
+    [Parameter(Mandatory = $true)]
+    [string[]]$Servers,
 
     # A resolver outside the house, to tell "my DNS is broken" from "my
     # internet is broken". Not used for anything else.

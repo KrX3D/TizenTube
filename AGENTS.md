@@ -406,7 +406,7 @@ Originally reported 2026-08-02 after the install issue above was fixed:
   success/error, DIAL service `require()` success/error, `uncaughtException`/
   `unhandledRejection`, proxy errors, first `/tv` request received) to a
   hardcoded `DEFAULT_LOG_HOST`/`DEFAULT_LOG_PORT` (currently
-  `192.168.50.57:3030`) — unconditional, no reliance on the page/userscript
+  a PC on the LAN, port `3030`) — unconditional, no reliance on the page/userscript
   ever loading, since the 6.5 crash happens before that point. The
   userscript's existing `logServer.js` also gained a standalone-mode path
   (`POST /tizentube/log` on the local service, which relays to

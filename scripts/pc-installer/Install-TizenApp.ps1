@@ -54,7 +54,7 @@
     update is available, pick a release (defaults to latest), install it.
 
 .EXAMPLE
-    .\Install-TizenApp.ps1 -TvIp 192.168.70.169 -Owner KrX3D -Repo TizenTube -Version latest
+    .\Install-TizenApp.ps1 -TvIp 192.168.1.50 -Owner KrX3D -Repo TizenTube -Version latest
     Non-interactive, e.g. for scripting/automation.
 
 .EXAMPLE
