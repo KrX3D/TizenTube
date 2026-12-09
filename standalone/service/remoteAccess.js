@@ -68,13 +68,15 @@ function sameSecret(a, b) {
     return diff === 0;
 }
 
-function parseCookies(header) {
-    const out = {};
+// The value of one cookie. Looked up by name rather than collected into an
+// object, so a cookie name from the request never becomes a property name.
+function cookieValue(header, name) {
+    let value = null;
     String(header || '').split(';').forEach(function (part) {
         const i = part.indexOf('=');
-        if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+        if (i > 0 && part.slice(0, i).trim() === name) value = part.slice(i + 1).trim();
     });
-    return out;
+    return value;
 }
 
 function lanAddresses() {
@@ -108,7 +110,8 @@ function createRemoteAccess(opts) {
     let server = null;
     let failures = {};
     let globalFailures = [];
-    let sessions = {};
+    // Session id -> expiry. A Map, so ids taken from cookies are never property names.
+    let sessions = new Map();
     let lastViewerAt = 0;
 
     function log(level, message) {
@@ -248,7 +251,7 @@ function createRemoteAccess(opts) {
         globalFailures.push(now);
         if (globalFailures.length >= GLOBAL_MAX_FAILURES && !state.locked) {
             state.locked = true;
-            sessions = {};
+            sessions = new Map();
             save();
             log('WARN', GLOBAL_MAX_FAILURES + ' wrong PINs within an hour (last from ' + ip + '): remote access locked until a new PIN is made on the TV');
         }
@@ -256,21 +259,21 @@ function createRemoteAccess(opts) {
 
     function newSession() {
         const now = Date.now();
-        Object.keys(sessions).forEach(function (id) { if (sessions[id] <= now) delete sessions[id]; });
-        const ids = Object.keys(sessions);
+        const ids = [];
+        sessions.forEach(function (expires, id) { if (expires <= now) sessions.delete(id); else ids.push(id); });
         if (ids.length >= MAX_SESSIONS) {
-            ids.sort(function (a, b) { return sessions[a] - sessions[b]; });
-            delete sessions[ids[0]];
+            ids.sort(function (a, b) { return sessions.get(a) - sessions.get(b); });
+            sessions.delete(ids[0]);
         }
         const id = crypto.randomBytes(24).toString('hex');
-        sessions[id] = now + SESSION_TTL_MS;
+        sessions.set(id, now + SESSION_TTL_MS);
         return id;
     }
 
     function hasSession(req) {
-        const id = parseCookies(req.headers.cookie)[SESSION_COOKIE];
-        if (!id || !Object.prototype.hasOwnProperty.call(sessions, id)) return false;
-        if (sessions[id] <= Date.now()) { delete sessions[id]; return false; }
+        const id = cookieValue(req.headers.cookie, SESSION_COOKIE);
+        if (!id || !sessions.has(id)) return false;
+        if (sessions.get(id) <= Date.now()) { sessions.delete(id); return false; }
         return true;
     }
 
@@ -439,7 +442,7 @@ function createRemoteAccess(opts) {
         }
         if (!next.evalEnabled) evalUntil = 0;
         const changed = next.enabled !== state.enabled || next.pin !== state.pin || next.locked !== state.locked;
-        if (fresh) { sessions = {}; failures = {}; globalFailures = []; }
+        if (fresh) { sessions = new Map(); failures = {}; globalFailures = []; }
         state = next;
         if (changed) save();
         if (state.enabled) start(); else stop();
