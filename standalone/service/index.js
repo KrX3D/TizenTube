@@ -1243,6 +1243,25 @@ function healthSnapshot() {
     };
 }
 
+// /tizentube/* control endpoints. Callers: index.html (the app's own page, a
+// file:// origin), the YouTube page on the proxy path (http://localhost:8099)
+// and preview.js (Node, no Origin). The Host check stops DNS rebinding; the
+// Origin check stops any web page (TV browser, another app, a rebinding name)
+// from driving the service. remoteAccess allows no other origin at all.
+const LOCAL_HOSTS = ['localhost:' + PORT, '127.0.0.1:' + PORT];
+const LOCAL_ORIGINS = LOCAL_HOSTS.map(h => 'http://' + h);
+function controlRequestRefused(req) {
+    const host = String(req.headers.host || '').toLowerCase();
+    if (LOCAL_HOSTS.indexOf(host) < 0) return `Host ${JSON.stringify(host)}`;
+    const origin = req.headers.origin;
+    if (origin === undefined || LOCAL_ORIGINS.indexOf(origin) >= 0) return null;
+    if (req.path === '/tizentube/remoteAccess') return `Origin ${JSON.stringify(String(origin))}`;
+    // The app page's origin (file://, "null" or a widget scheme) is fine;
+    // any web origin is not.
+    if (/^https?:/i.test(String(origin))) return `Origin ${JSON.stringify(String(origin))}`;
+    return null;
+}
+
 app.use((req, res, next) => {
     _served++;
     _inFlight++;
@@ -1256,6 +1275,19 @@ app.use((req, res, next) => {
     // make this diagnostic lie.
     res.on('finish', finish);
     res.on('close', finish);
+    if (req.path.indexOf('/tizentube/') === 0) {
+        const refused = controlRequestRefused(req);
+        if (refused) {
+            logServiceEvent('WARN', `refused ${req.method} ${req.path}: ${refused}`);
+            return res.status(403).json({ error: 'forbidden' });
+        }
+        // Remote access hands out the PIN and switches eval on: only the
+        // page on this origin (proxy path, same-origin, needs no CORS).
+        if (req.path === '/tizentube/remoteAccess') {
+            if (req.method === 'OPTIONS') return res.status(403).end();
+            return next();
+        }
+    }
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, PUT, PATCH, DELETE');
     res.setHeader('Access-Control-Allow-Headers', '*');

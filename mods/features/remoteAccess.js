@@ -8,7 +8,7 @@
 // CDP path: the injector's log poll picks window.__ttRemoteAccess up and sets
 // __ttRemoteInfo back. Proxy path: same-origin POST to the service.
 
-import { configRead, configChangeEmitter } from '../config.js';
+import { configRead, configWrite, configChangeEmitter } from '../config.js';
 import { shareUrlAsQr } from './qrShare.js';
 import { showToast } from '../ui/ytUI.js';
 import { t } from 'i18next';
@@ -39,12 +39,30 @@ function publish(newPin) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(state)
         }).then((r) => r.json()).then((info) => {
-            window.__ttRemoteInfo = info;
+            setInfo(info);
             try { window.dispatchEvent(new Event('tt-remote-info')); } catch (_) { }
         }).catch(() => { });
     } else {
         window.__ttRemoteAccess = state;
     }
+}
+
+// Running code is never kept: the service switches it off 2 hours after it
+// was turned on (and at every service start). When an answer shows it went
+// from on to off while the setting still says on, the setting follows, so the
+// toggle tells the truth and the next publish does not turn it back on.
+let _lastEvalOn = false;
+function setInfo(info) {
+    window.__ttRemoteInfo = info;
+    syncEvalSetting(info);
+}
+
+function syncEvalSetting(info) {
+    if (!info || typeof info !== 'object') return;
+    const on = !!info.evalEnabled;
+    const wasOn = _lastEvalOn;
+    _lastEvalOn = on;
+    if (wasOn && !on && info.enabled && configRead('enableRemoteEval')) configWrite('enableRemoteEval', false);
 }
 
 function remoteUrl() {
@@ -59,6 +77,7 @@ export function remoteAccessSubtitle() {
     const info = window.__ttRemoteInfo;
     if (!info || !info.enabled) return t('settings.options.misc.options.remoteAccess.waiting');
     if (!info.listening) return t('settings.options.misc.options.remoteAccess.notListening', { port: info.port });
+    if (info.locked) return t('settings.options.misc.options.remoteAccess.locked');
     return remoteUrl() || t('settings.options.misc.options.remoteAccess.noNetwork');
 }
 
@@ -104,13 +123,18 @@ function watchViewerOnProxyPath() {
     if (_viewerTimer) return;
     _viewerTimer = setInterval(() => {
         fetch('/tizentube/remoteAccess').then((r) => r.json()).then((info) => {
-            window.__ttRemoteInfo = info;
+            setInfo(info);
             window.__ttRemoteViewer = !!(info && info.viewer);
         }).catch(() => { });
     }, 3000);
 }
 
 if (isStandalonePage()) {
+    // Not kept across loads: a debugging switch left on would otherwise keep
+    // a code-execution endpoint open on the LAN for weeks.
+    if (configRead('enableRemoteEval')) configWrite('enableRemoteEval', false);
+    // CDP path: the injector sets __ttRemoteInfo and fires this event.
+    window.addEventListener('tt-remote-info', () => syncEvalSetting(window.__ttRemoteInfo));
     configChangeEmitter.addEventListener('configChange', (ev) => {
         if (ev && ev.detail && KEYS.indexOf(ev.detail.key) >= 0) watchViewerOnProxyPath();
     });

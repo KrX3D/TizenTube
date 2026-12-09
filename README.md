@@ -186,7 +186,7 @@ it. The options live on their own settings page under Remote control.
 | Log Categories **(fork)** | Choose which parts log at all: navigation, ad blocking, Shorts, hide-watched, playlist loading, filters, shelves and tiles, thumbnails, player, and everything else |
 | Log Subscriptions Shelf Layout **(fork)** | One-off diagnostic that records how the Subscriptions page is laid out, for chasing a layout problem on a specific TV |
 | Syslog Output **(fork)** | Sends the same logs to a syslog server (an unRAID box, a router, anything that listens), with its own IP, port and connection test. Frames are RFC 5424, with the TV's model as the HOSTNAME field and `TizenTube` as APP-NAME, so a server that files by host writes one file per TV rather than one called after the page. A name typed into the settings overrides the model. Independent of Remote Access below, so one can be used without the other |
-| Remote Access **(fork, standalone only)** | A page on the TV's own address (port 8098) for a notebook or phone: the log live, filterable and downloadable, with no PC receiver needed. Optionally a JavaScript box that runs code in the YouTube page, for testing. Needs a 4-digit PIN; the QR code in Settings carries it. See [Network ports](#network-ports) |
+| Remote Access **(fork, standalone only)** | A page on the TV's own address (port 8098) for a notebook or phone: the log live, filterable and downloadable, with no PC receiver needed. Optionally a JavaScript box that runs code in the YouTube page, for testing. Needs an 8-digit PIN; the QR code in Settings carries it. Running code turns itself off after 2 hours and when TizenTube restarts. See [Network ports](#network-ports) |
 
 Missing something? [Request it](https://github.com/reisxd/TizenTube/issues/new).
 
@@ -196,15 +196,15 @@ What has to be allowed between VLANs (e.g. in UniFi) for each feature. Nothing h
 
 | Port | Direction | Used for | Needed when |
 | --- | --- | --- | --- |
-| TCP 8098 | notebook/phone → TV | **Remote Access** page (standalone app) at `http://<tv-ip>:8098/?pin=XXXX`: live log, copy, download, JavaScript console. Needs the 4-digit PIN; 10 wrong PINs lock that address out for 10 minutes. | Settings > Miscellaneous > Remote Access is on |
+| TCP 8098 | notebook/phone → TV | **Remote Access** page (standalone app) at `http://<tv-ip>:8098/?pin=XXXXXXXX`: live log, copy, download, JavaScript console. Needs the 8-digit PIN; 10 wrong PINs lock that address out for 10 minutes, 30 within an hour from anywhere lock the page until *New PIN*. Only answers on the TV's IP address (no host names). | Settings > Miscellaneous > Remote Access is on |
 | UDP 514 (default, configurable) | TV → syslog server | **Syslog Output** | Syslog Output is on |
 | TCP 8099 | TV only (127.0.0.1) | Standalone service and YouTube proxy. Bound to 127.0.0.1, **not reachable from the network**, no rule needed. | always (standalone) |
 
 **Remote Access in short:**
 
 1. On the TV: Settings > Miscellaneous > Remote Access > *Enable Remote Access*. The menu row then shows the address, e.g. `http://192.168.1.50:8098/?pin=1234`.
-2. On the notebook or phone: open that address, or pick *Show Address and QR Code* and scan it. Without `?pin=` the page asks for the PIN.
-3. The PIN stays the same across restarts, so a bookmark keeps working; *New PIN* replaces it.
+2. On the notebook or phone: open that address, or pick *Show Address and QR Code* and scan it. Without `?pin=` the page asks for the PIN. The PIN is swapped for a session cookie and dropped from the address; scripts send it as the `X-TT-Pin` header instead.
+3. The PIN stays the same across restarts, so a bookmark with `?pin=` keeps working; *New PIN* replaces it. An older 4-digit PIN is replaced once by an 8-digit one, so old bookmarks need updating.
 
 The service's own log is always kept (last 2000 lines, including startup). The page's log lines (navigation, ads, player, console) are sent while the remote page is open in a browser, independent of *Enable Remote Logging* and syslog, and cost nothing when nobody is watching. *Copy* copies only the lines currently shown (filter applied); *Download* saves all of them.
 
