@@ -14,7 +14,7 @@
 import { configRead } from '../config.js';
 import { showToast } from '../ui/ytUI.js';
 import { t } from 'i18next';
-import { appendFileOnlyLog } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 import { extractAssignedFunctions } from '../utils/ASTParser.js';
 
 // Every icon name TizenTube hands to the app. Keep this in step with new

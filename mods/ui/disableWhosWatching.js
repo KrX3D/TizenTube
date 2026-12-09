@@ -1,5 +1,5 @@
 import { configChangeEmitter, configRead } from '../config.js';
-import { appendFileOnlyLog } from '../features/hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 
 configChangeEmitter.addEventListener('configChange', (event) => {
     const { key, value } = event.detail;

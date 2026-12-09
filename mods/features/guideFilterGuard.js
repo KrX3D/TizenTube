@@ -1,4 +1,4 @@
-import { appendFileOnlyLog } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 
 /**
  * guideFilterGuard.js — make sure the sidebar on screen went through the

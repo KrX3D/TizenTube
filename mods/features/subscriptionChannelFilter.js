@@ -1,5 +1,6 @@
 import { configRead, configWrite } from '../config.js';
-import { appendFileOnlyLog, getItemVideoId } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
+import { getItemVideoId } from '../utils/tileItem.js';
 import { lockupSubtitle } from './lockupViewModel.js';
 
 /**

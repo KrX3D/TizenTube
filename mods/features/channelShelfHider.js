@@ -1,5 +1,5 @@
 import { configRead } from '../config.js';
-import { appendFileOnlyLog } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 
 // Hides channel-listing shelves on Home, e.g. "Deine Top-Kanäle" /
 // "Your top channels".

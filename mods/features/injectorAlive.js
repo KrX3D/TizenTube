@@ -18,7 +18,7 @@
  * itself (injector.js reattach), so a wake waits long enough for that.
  */
 
-import { appendFileOnlyLog } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 
 const POLL_MS = 250;
 

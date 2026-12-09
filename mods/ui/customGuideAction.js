@@ -3,9 +3,9 @@ import getCommandExecutor from "./customCommandExecution.js";
 import { GuideEntryRenderer } from "./ytUI.js";
 import { guideEntryKey } from "./guideEntryKey.js";
 // The only import here that is not already part of this file's early load:
-// appendFileOnlyLog comes from hideWatched.js, which thirty-odd modules
+// appendFileOnlyLog comes from utils/log.js, which thirty-odd modules
 // already import, so it is loaded before this regardless of order.
-import { appendFileOnlyLog } from "../features/hideWatched.js";
+import { appendFileOnlyLog } from "../utils/log.js";
 import { noteGuideParsed } from "../features/guideFilterGuard.js";
 
 /** Order entries are plain browseId strings or { browseId, title } objects. */

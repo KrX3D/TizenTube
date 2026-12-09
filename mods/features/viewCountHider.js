@@ -1,6 +1,6 @@
 import { configRead } from '../config.js';
 import { noteFilterWork } from './playbackHealth.js';
-import { appendFileOnlyLog, appendVisibleLog } from './hideWatched.js';
+import { appendFileOnlyLog, appendVisibleLog } from '../utils/log.js';
 
 /**
  * viewCountHider.js — take the view count, and the 4K/8K/dubbed badges, off

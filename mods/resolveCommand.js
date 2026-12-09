@@ -26,7 +26,7 @@ import {
     togglePlaylistExemption,
 } from './features/hideWatchedExemptions.js';
 import { lockupVideoId } from './features/lockupViewModel.js';
-import { appendFileOnlyLog } from './features/hideWatched.js';
+import { appendFileOnlyLog } from './utils/log.js';
 import { showRecentSearches, clearRecentSearches } from './features/recentSearches.js';
 import { t } from 'i18next';
 
@@ -236,7 +236,7 @@ export function patchResolveCommand() {
                 } else if (cmd?.watchEndpoint?.videoId) {
                     // Basic-tier navigation trail: which video was opened, and
                     // from where. Page changes are already covered by
-                    // page.store in hideWatched.js.
+                    // page.store in utils/page.js.
                     appendFileOnlyLog('nav.video.open', {
                         videoId: cmd.watchEndpoint.videoId,
                         page: window.__ttLastDetectedPage || null,

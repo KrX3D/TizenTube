@@ -107,7 +107,8 @@
  * their exemptions.
  */
 
-import { appendFileOnlyLog, getItemVideoId } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
+import { getItemVideoId } from '../utils/tileItem.js';
 import { configRead } from '../config.js';
 import { isPlaylistExempt, currentPlaylistId } from './hideWatchedExemptions.js';
 

@@ -1,5 +1,6 @@
 import { configRead, configWrite } from '../config.js';
-import { appendFileOnlyLog, setHideWatchedExemption } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
+import { setHideWatchedExemption } from './hideWatched.js';
 import { channelNameOf } from './channelHider.js';
 
 /**

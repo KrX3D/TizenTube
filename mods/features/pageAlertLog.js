@@ -1,4 +1,4 @@
-import { appendFileOnlyLog } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 
 // Records the alert boxes YouTube puts among the rows of a page, e.g. the
 // "this device is too old for YouTube" banner on Home. Nothing is removed.

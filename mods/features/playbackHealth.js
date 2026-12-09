@@ -1,4 +1,4 @@
-import { appendFileOnlyLog } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 import { pickVideo, lastPick } from '../utils/pickVideo.js';
 import { isCategoryEnabled } from './logCategories.js';
 

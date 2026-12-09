@@ -1,4 +1,5 @@
-import { appendFileOnlyLog, detectCurrentPage } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
+import { detectCurrentPage } from '../utils/page.js';
 
 /**
  * missedFirstResponse.js — refresh a page whose first response got past the

@@ -13,18 +13,16 @@ import { t } from 'i18next';
 import './logServer.js';
 import { scheduleCollectAfterNativeSettles, getCachedFullPlaylist, consumeCachedFullPlaylist, noteInitialPlaylistContents, noteContinuationBatch, batchCollectActive, requestNextPlaylistPage } from './playlistBatchCollect.js';
 import { readBranding, writeBranding, brandingCacheSize } from './deArrowCache.js';
+import { appendFileOnlyLog } from '../utils/log.js';
+import { detectAndStorePage, detectPageFromResponse, detectCurrentPage } from '../utils/page.js';
+import { getItemVideoId } from '../utils/tileItem.js';
 import {
-  appendFileOnlyLog,
-  detectAndStorePage,
-  detectPageFromResponse,
-  detectCurrentPage,
   hideVideo,
   processTileArraysDeep,
   consolidateShelves,
   clearCarryover,
   normalizeHorizontalListRenderer,
   normalizeGridRenderer,
-  getItemVideoId,
   collectWatchProgressEntries,
   updateProgressCache,
   updateHelperHideStyle,

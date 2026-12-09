@@ -1,5 +1,5 @@
 import { configRead } from '../config.js';
-import { appendFileOnlyLog } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 import { lockupSubtitle } from './lockupViewModel.js';
 import {
     subscriptionHiddenChannels, noteSubscriptionChannels, feedChannelName, isTileHiddenOnSubscriptions,

@@ -1,7 +1,7 @@
 import { configRead, configChangeEmitter } from '../config.js';
-import {
-  appendFileOnlyLog, getItemVideoId, getItemTitle, getWatchPercent, tileWatchPercent,
-} from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
+import { getItemVideoId, getItemTitle } from '../utils/tileItem.js';
+import { getWatchPercent, tileWatchPercent } from './hideWatched.js';
 import { getLockup, isLockupShort, lockupSubtitle, lockupSelectCommand } from './lockupViewModel.js';
 import { openWhenReady } from './resumeOutOfVideo.js';
 import { channelNameOf, isChannelHidden } from './channelHider.js';

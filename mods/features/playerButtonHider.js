@@ -1,5 +1,5 @@
 import { configRead } from '../config.js';
-import { appendFileOnlyLog, appendVisibleLog } from './hideWatched.js';
+import { appendFileOnlyLog, appendVisibleLog } from '../utils/log.js';
 
 /**
  * playerButtonHider.js — drop buttons from the action row under the player.
