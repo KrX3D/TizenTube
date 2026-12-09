@@ -4,9 +4,16 @@ TizenTube is a TizenBrew module that enhances your favourite streaming websites 
 
 Looking for an app for Android TVs? Check out [TizenTube Cobalt](https://github.com/reisxd/TizenTubeCobalt). It offers everything TizenTube has for Android TVs. [Download the latest release here](https://github.com/reisxd/TizenTubeCobalt/releases/latest).
 
-[Discord Server Invite](https://discord.gg/m2P7v8Y2qR)
+This is a fork of [reisxd/TizenTube](https://github.com/reisxd/TizenTube). The
+Discord and Telegram links below belong to **upstream's** community, not to
+this fork, so questions about features marked **(fork)** are best not asked
+there. This fork has no chat of its own; pull requests are welcome. It is
+worked on in free time, mostly on the maintainer's own TVs (Tizen 5.5 and 6.5),
+so problems on other models cannot always be tested or fixed.
 
-[Telegram Channel](https://t.me/tizentubeofficial)
+[Discord Server Invite](https://discord.gg/m2P7v8Y2qR) (upstream)
+
+[Telegram Channel](https://t.me/tizentubeofficial) (upstream)
 
 # How to install
 
