@@ -87,26 +87,24 @@ const PREFIX_CATEGORY = {
   // opening, so on with 'other' rather than lost with 'filters'.
   subscriptionChannels: 'other', browseRaw: 'other',
 
-  // Not label prefixes any real line uses: these are the names the two former
-  // settings are read under, via isCategoryEnabled('playbackDiag.'). Without
-  // them the lookup falls through to 'other', which is on by default, so the
+  // Not a label prefix any real line uses: this is the name the former
+  // setting is read under, via isCategoryEnabled('playbackDiag.'). Without it
+  // the lookup falls through to 'other', which is on by default, so the
   // costly playback timing would have come back on for everyone.
   playbackDiag: 'playbackDiag',
-  subsShelf: 'subsShelf',
 };
 
-// playbackDiag and subsShelf were their own on/off settings a level up in the
-// menu until they were asked to live here with the rest. They differ from the
-// others in one way worth knowing: the categories above FILTER lines that are
-// produced anyway, while these two stop the work being done at all — the
-// playback one gates the parse timing and the heartbeat, not just their
-// output. That makes them stronger than a category, not weaker, so putting
-// them in the same list costs nothing and reads better than a separate pair of
-// switches.
+// playbackDiag was its own on/off setting a level up in the menu until it was
+// asked to live here with the rest. It differs from the others in one way
+// worth knowing: the categories above FILTER lines that are produced anyway,
+// while this one stops the work being done at all — it gates the parse timing
+// and the heartbeat, not just their output. That makes it stronger than a
+// category, not weaker, so putting it in the same list costs nothing and reads
+// better than a separate switch.
 export const LOG_CATEGORIES = [
   'nav', 'ads', 'shorts', 'watched', 'playlist',
   'filters', 'shelves', 'thumbs', 'player', 'sponsorblock',
-  'playbackDiag', 'subsShelf', 'other',
+  'playbackDiag', 'other',
 ];
 
 export function categoryForLabel(label) {
@@ -187,8 +185,8 @@ const BASIC_KEYS = [
 //
 // Basic turns an array into "[3]" and an object into "{…}", which is right for
 // a narrative line and useless for a line that exists to be read as evidence:
-// longPress.probe reduced to menu and a count says nothing about which
-// commands the hold produced, and hideVideo.summary without its reasons object
+// longPress.menuOpened reduced to a count says nothing about which entries
+// reached the dialog, and hideVideo.summary without its reasons object
 // is just a number that was already obvious from the screen. These stay whole
 // in both modes.
 //
@@ -196,7 +194,6 @@ const BASIC_KEYS = [
 // to answer a question, and the honest moment to take one out is when that
 // question is answered.
 const VERBATIM_LABELS = [
-  'longPress.probe',
   'longPress.menuOpened',
   'longPress.menuHandled',
   'longPress.menuThrew',

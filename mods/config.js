@@ -149,10 +149,9 @@ const defaultConfig = {
   // user narrows it down. 'basic' vs 'detailed' controls payload depth.
   // sponsorblock is listed but deliberately NOT on by default: it was the
   // loudest thing in the log by a wide margin, and nobody turned it on.
-  // sponsorblock, playbackDiag and subsShelf are listed as categories but
-  // deliberately absent here: all three were off by default before, and all
-  // three are loud or costly enough that nobody should get them without
-  // asking.
+  // sponsorblock and playbackDiag are listed as categories but deliberately
+  // absent here: both were off by default before, and both are loud or costly
+  // enough that nobody should get them without asking.
   logCategories: ['nav', 'ads', 'shorts', 'watched', 'playlist', 'filters', 'shelves', 'thumbs', 'player', 'other'],
   logVerbosity: 'detailed',
   // syslog output, independent of the log server above.
@@ -206,12 +205,12 @@ try {
   } else {
     localConfig = JSON.parse(raw);
   }
-  // Two settings became log categories (playbackDiag, subsShelf). Anyone who
-  // had them on keeps them on, and the old keys are dropped so the config does
+  // A setting became a log category (playbackDiag). Anyone who had it on
+  // keeps it on, and the old key is dropped so the config does
   // not carry a setting nothing reads. Only the STORED object is consulted:
   // configRead would hand back the default and migrate a choice nobody made.
   try {
-    const MOVED = { enablePlaybackDiagnostics: 'playbackDiag', diagSubscriptionsShelf: 'subsShelf' };
+    const MOVED = { enablePlaybackDiagnostics: 'playbackDiag' };
     let moved = false;
     for (const oldKey of Object.keys(MOVED)) {
       if (!Object.prototype.hasOwnProperty.call(localConfig, oldKey)) continue;
@@ -227,15 +226,16 @@ try {
     }
     if (moved) window.localStorage[CONFIG_KEY] = JSON.stringify(localConfig);
   } catch (err) {
-    // A failed migration leaves both categories off, which is the default.
+    // A failed migration leaves the category off, which is the default.
   }
   // Settings retired because the thing they gated stopped being optional.
   // Playlist batch collection was switched on by hand while it was being
   // proven; it now follows the hide-watched options instead of carrying its
   // own, so the stored keys are dropped rather than sitting in the config as
-  // settings nothing reads.
+  // settings nothing reads. diagSubscriptionsShelf gated a one-off diagnostic
+  // that has since been removed.
   try {
-    const RETIRED = ['enablePlaylistBatchCollect', 'playlistBatchCollectMaxBatches'];
+    const RETIRED = ['enablePlaylistBatchCollect', 'playlistBatchCollectMaxBatches', 'diagSubscriptionsShelf'];
     let dropped = false;
     for (let i = 0; i < RETIRED.length; i++) {
       if (!Object.prototype.hasOwnProperty.call(localConfig, RETIRED[i])) continue;

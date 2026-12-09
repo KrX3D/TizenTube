@@ -9,7 +9,7 @@
 // and --play adds the video to the watch history, so it is opt-in.
 //
 // Usage:
-//   node scripts/tv-smoke-check/smoke-check.cjs --tv 192.168.70.115=1234 --tv 192.168.70.169=5678
+//   node scripts/tv-smoke-check/smoke-check.cjs --tv 192.168.1.50=1234 --tv 192.168.1.51=5678
 //     [--expect 1.31.930]   version to expect (default: latest on npm, skipped when offline)
 //     [--play <videoId>]    also start this video and check that it plays
 //     [--no-pages]          do not open pages
