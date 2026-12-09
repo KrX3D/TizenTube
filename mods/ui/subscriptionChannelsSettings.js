@@ -6,7 +6,7 @@ import {
 } from '../features/subscriptionChannelFilter.js';
 import { appendFileOnlyLog } from '../utils/log.js';
 import { getItemTitle, getItemVideoId } from '../utils/tileItem.js';
-import { lockupSelectCommand } from '../features/lockupViewModel.js';
+import { lockupSelectCommand } from '../utils/lockupViewModel.js';
 import { fetchBrowseRaw } from '../features/playlistBatchCollect.js';
 import { t } from 'i18next';
 

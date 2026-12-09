@@ -1,10 +1,10 @@
 import { configRead, configChangeEmitter } from '../config.js';
 import { appendFileOnlyLog } from '../utils/log.js';
-import { getItemVideoId, getItemTitle } from '../utils/tileItem.js';
+import { getItemVideoId, getItemTitle, channelNameOf } from '../utils/tileItem.js';
 import { getWatchPercent, tileWatchPercent } from './hideWatched.js';
-import { getLockup, isLockupShort, lockupSubtitle, lockupSelectCommand } from './lockupViewModel.js';
+import { getLockup, isLockupShort, lockupSubtitle, lockupSelectCommand } from '../utils/lockupViewModel.js';
 import { openWhenReady } from './resumeOutOfVideo.js';
-import { channelNameOf, isChannelHidden } from './channelHider.js';
+import { isChannelHidden } from './channelHider.js';
 import { isTileHiddenOnSubscriptions, noteSubscriptionChannels } from './subscriptionChannelFilter.js';
 import { t } from 'i18next';
 

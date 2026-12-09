@@ -3,7 +3,7 @@ import { configRead } from '../config.js';
 import { appendFileOnlyLog } from '../utils/log.js';
 import { showToast } from '../ui/ytUI.js';
 import { t } from 'i18next';
-import { isCategoryEnabled } from './logCategories.js';
+import { isCategoryEnabled } from '../utils/logCategories.js';
 
 // Copied from https://github.com/ajayyy/SponsorBlock/blob/da1a535de784540ee10166a75a3eb8537073838c/src/config.ts#L113-L134
 // Two skips of the same segment closer together than this are a loop rather

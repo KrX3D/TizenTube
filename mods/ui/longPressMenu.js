@@ -2,7 +2,7 @@ import { configRead } from '../config.js';
 import { MenuServiceItemRenderer, MenuNavigationItemRenderer } from './ytUI.js';
 import { getUserPlaylists, refreshUserPlaylists, innerTubeReady, cachedPlaylistCount } from '../utils/innerTubeCalls.js';
 import { appendFileOnlyLog } from '../utils/log.js';
-import { channelNameOf } from '../features/channelHider.js';
+import { channelNameOf } from '../utils/tileItem.js';
 import { detectCurrentPage } from '../utils/page.js';
 import { currentPlaylistEditable } from '../features/playlistOwnership.js';
 import {

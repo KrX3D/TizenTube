@@ -1,7 +1,7 @@
 import { configRead, configWrite } from '../config.js';
 import { appendFileOnlyLog } from '../utils/log.js';
 import { getItemVideoId } from '../utils/tileItem.js';
-import { lockupSubtitle } from './lockupViewModel.js';
+import { lockupSubtitle } from '../utils/lockupViewModel.js';
 
 /**
  * subscriptionChannelFilter.js — channels whose videos are left out of the

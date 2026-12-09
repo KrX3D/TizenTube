@@ -4,7 +4,7 @@ window.queuedVideos = {
 };
 
 import resolveCommand from '../resolveCommand.js';
-import { lockupVideoId, lockupSelectCommand } from './lockupViewModel.js';
+import { lockupVideoId, lockupSelectCommand } from '../utils/lockupViewModel.js';
 
 // Queued items can be either shape: tileRenderer (most surfaces) or
 // lockupViewModel (search results, upstream ca60382).

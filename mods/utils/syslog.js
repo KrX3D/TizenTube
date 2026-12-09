@@ -1,5 +1,5 @@
 import { configRead } from '../config.js';
-import { deviceNameForSyslog, asHostField } from './deviceName.js';
+import { deviceNameForSyslog, asHostField } from '../features/deviceName.js';
 
 /**
  * syslog.js — RFC 5424 output, independent of the existing log server.

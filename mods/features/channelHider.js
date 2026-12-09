@@ -1,6 +1,6 @@
 import { configRead } from '../config.js';
 import { appendFileOnlyLog } from '../utils/log.js';
-import { lockupSubtitle } from './lockupViewModel.js';
+import { channelNameOf } from '../utils/tileItem.js';
 import {
     subscriptionHiddenChannels, noteSubscriptionChannels, feedChannelName, isTileHiddenOnSubscriptions,
 } from './subscriptionChannelFilter.js';
@@ -27,21 +27,6 @@ import {
 
 function normalise(name) {
     return String(name || '').trim().toLowerCase();
-}
-
-/** The channel a tile belongs to, as shown on the tile itself. */
-export function channelNameOf(item) {
-    try {
-        const line = item?.tileRenderer?.metadata?.tileMetadataRenderer?.lines?.[0]
-            ?.lineRenderer?.items?.[0]?.lineItemRenderer?.text;
-        if (line) {
-            if (line.simpleText) return String(line.simpleText);
-            if (Array.isArray(line.runs)) return line.runs.map(r => r?.text || '').join('');
-        }
-        const fromLockup = lockupSubtitle(item);
-        if (fromLockup) return String(fromLockup);
-    } catch (_) { }
-    return '';
 }
 
 export function hiddenChannels() {

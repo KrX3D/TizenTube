@@ -62,7 +62,7 @@ import {
   lockupSubtitle,
   lockupLongPressMenuItems,
   setLockupLongPress,
-} from './lockupViewModel.js';
+} from '../utils/lockupViewModel.js';
 
 // ===== Local utilities =====
 

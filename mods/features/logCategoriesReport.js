@@ -1,5 +1,5 @@
 import { appendFileOnlyLog } from '../utils/log.js';
-import { categoryState } from './logCategories.js';
+import { categoryState } from '../utils/logCategories.js';
 
 /**
  * logCategoriesReport.js — say which log categories are off, once, at startup.
