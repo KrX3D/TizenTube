@@ -1,6 +1,6 @@
 import { configRead } from '../config.js';
 import { appendFileOnlyLog } from '../utils/log.js';
-import { lockupTitle } from './lockupViewModel.js';
+import { lockupTitle } from '../utils/lockupViewModel.js';
 
 /**
  * keywordHider.js — hide videos whose title contains a word you don't want.

@@ -7,7 +7,7 @@ import { showToast, buttonItem } from './ui/ytUI.js';
 import checkForUpdates from './features/updater.js';
 import { playlistContinue } from './features/playlistContinue.js';
 import { showNumericEditor, saveNumericEditor, cancelNumericEditor } from './ui/numericEditor.js';
-import { sendSyslogTest } from './features/syslog.js';
+import { sendSyslogTest } from './utils/syslog.js';
 import { showRemoteAccessQr, newRemoteAccessPin } from './features/remoteAccess.js';
 import { screenOff } from './features/screenOff.js';
 import { shareCurrentVideo, shareVideo, sharePlaylist } from './features/qrShare.js';
@@ -25,7 +25,7 @@ import {
     toggleChannelPageExemption,
     togglePlaylistExemption,
 } from './features/hideWatchedExemptions.js';
-import { lockupVideoId } from './features/lockupViewModel.js';
+import { lockupVideoId } from './utils/lockupViewModel.js';
 import { appendFileOnlyLog } from './utils/log.js';
 import { showRecentSearches, clearRecentSearches } from './features/recentSearches.js';
 import { t } from 'i18next';

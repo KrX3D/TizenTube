@@ -1,5 +1,5 @@
 import { appendFileOnlyLog } from '../utils/log.js';
-import { isCategoryEnabled } from './logCategories.js';
+import { isCategoryEnabled } from '../utils/logCategories.js';
 
 // Diagnostics for the Subscriptions page shelf layout.
 //

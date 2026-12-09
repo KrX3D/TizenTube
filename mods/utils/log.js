@@ -1,6 +1,6 @@
 import { configRead } from '../config.js';
-import { sendSyslog } from '../features/syslog.js';
-import { isCategoryEnabled, applyVerbosity } from '../features/logCategories.js';
+import { sendSyslog } from './syslog.js';
+import { isCategoryEnabled, applyVerbosity } from './logCategories.js';
 
 // Structured logging shared by every module: the file log, syslog, the remote
 // access page and, for appendVisibleLog, the on-screen console.

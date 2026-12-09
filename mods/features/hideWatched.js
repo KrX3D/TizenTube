@@ -1,5 +1,5 @@
 import { configRead } from '../config.js';
-import { lockupVideoId, lockupWatchPercent } from './lockupViewModel.js';
+import { lockupVideoId, lockupWatchPercent } from '../utils/lockupViewModel.js';
 import { noteProgressChanged } from './watchProgressStore.js';
 import { sortByAge } from './subscriptionAgeSort.js';
 import { appendFileOnlyLog } from '../utils/log.js';

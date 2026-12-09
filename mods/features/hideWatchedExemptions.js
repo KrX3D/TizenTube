@@ -1,7 +1,7 @@
 import { configRead, configWrite } from '../config.js';
 import { appendFileOnlyLog } from '../utils/log.js';
 import { setHideWatchedExemption } from './hideWatched.js';
-import { channelNameOf } from './channelHider.js';
+import { channelNameOf } from '../utils/tileItem.js';
 
 /**
  * hideWatchedExemptions.js — playlists and channels that keep their watched

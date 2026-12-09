@@ -63,7 +63,12 @@ mods/                        # the userscript — THIS IS WHERE MOST FEATURE WOR
     log.js                     # appendFileOnlyLog / appendVisibleLog — the shared structured log
                                 # (file log, syslog, remote access page, on-screen console)
     page.js                    # detectCurrentPage / detectPageFromResponse / detectAndStorePage
-    tileItem.js                # getItemVideoId / getItemTitle for any tile renderer shape
+    tileItem.js                # getItemVideoId / getItemTitle / channelNameOf for any tile renderer shape
+    lockupViewModel.js         # the one place that knows the lockupViewModel tile shape
+    logCategories.js           # log categories (logCategories config) and verbosity
+    syslog.js                  # syslog sender (via the standalone service)
+                                # fetchBrowseRaw stays in features/playlistBatchCollect.js: it needs
+                                # the browse context/headers and raw-fetch flag that module's hooks own
     ASTParser.js               # esprima/estraverse-based pattern finder, used to
                                 # locate YouTube's internal functions/classes that
                                 # aren't exposed by name (YouTube's TV app code is

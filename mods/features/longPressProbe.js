@@ -1,6 +1,6 @@
 import { appendFileOnlyLog } from '../utils/log.js';
 import { detectCurrentPage } from '../utils/page.js';
-import { isCategoryEnabled } from './logCategories.js';
+import { isCategoryEnabled } from '../utils/logCategories.js';
 
 /**
  * longPressProbe.js — watch the remote instead of the app.

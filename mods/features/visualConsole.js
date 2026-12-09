@@ -2,7 +2,7 @@ import { configRead, configWrite, configChangeEmitter } from '../config.js';
 import resolveCommand from '../resolveCommand.js';
 import rootPkg from '../../package.json';
 import { sendRemotePayload, isRelayActive as isLogRelayActive } from './logServer.js';
-import { sendSyslog, isSyslogEnabled } from './syslog.js';
+import { sendSyslog, isSyslogEnabled } from '../utils/syslog.js';
 import { tvModelForDisplay } from './deviceName.js';
 
 const APP_VERSION_LABEL = 'TizenTube';

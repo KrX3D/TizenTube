@@ -1,6 +1,6 @@
 import { appendFileOnlyLog } from '../utils/log.js';
 import { pickVideo, lastPick } from '../utils/pickVideo.js';
-import { isCategoryEnabled } from './logCategories.js';
+import { isCategoryEnabled } from '../utils/logCategories.js';
 
 /**
  * playbackHealth.js — why the spinner appeared.

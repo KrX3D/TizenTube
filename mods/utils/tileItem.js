@@ -1,4 +1,4 @@
-import { lockupVideoId } from '../features/lockupViewModel.js';
+import { lockupVideoId, lockupSubtitle } from './lockupViewModel.js';
 
 // Id and title of a tile item, whatever renderer shape YouTube sent it in.
 
@@ -33,4 +33,19 @@ export function getItemTitle(item) {
     || inner?.gridVideoRenderer?.title?.runs?.[0]?.text
     || inner?.compactVideoRenderer?.title?.runs?.[0]?.text
     || null;
+}
+
+/** The channel a tile belongs to, as shown on the tile itself. */
+export function channelNameOf(item) {
+  try {
+    const line = item?.tileRenderer?.metadata?.tileMetadataRenderer?.lines?.[0]
+      ?.lineRenderer?.items?.[0]?.lineItemRenderer?.text;
+    if (line) {
+      if (line.simpleText) return String(line.simpleText);
+      if (Array.isArray(line.runs)) return line.runs.map(r => r?.text || '').join('');
+    }
+    const fromLockup = lockupSubtitle(item);
+    if (fromLockup) return String(fromLockup);
+  } catch (_) { }
+  return '';
 }
