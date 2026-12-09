@@ -60,6 +60,11 @@ const OURS = new RegExp(
     + '|\\s*\\(' + MINUS + '[^)]*\\)\\s*$'
 );
 
+// How far the total on screen may sit from the video's own duration before it
+// is treated as a leftover from a previous video rather than a deliberate
+// wording. Rounding alone accounts for a second.
+const TOTAL_TOLERANCE_S = 2;
+
 let video = null;
 let desiredText = null;
 let nativeText = null;
@@ -74,6 +79,64 @@ function formatTime(totalSeconds) {
     const mm = hours > 0 ? String(minutes).padStart(2, '0') : String(minutes);
     const ss = String(rest).padStart(2, '0');
     return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+/**
+ * The seconds in an "m:ss" or "h:mm:ss" readout, or null when the text is not
+ * one — "LIVE", a chapter name, anything the app words its own way.
+ */
+function parseTime(text) {
+    // No null guard: the one caller hands this the element's text after a
+    // replace and a trim, so it is always a string. CodeQL was right to call
+    // that branch unreachable (js/unneeded-defensive-code). The conversion
+    // stays, since it is what makes the contract explicit rather than a test
+    // that can never fire.
+    const parts = String(text).trim().split(':');
+    if (parts.length < 2 || parts.length > 3) return null;
+    let seconds = 0;
+    for (let i = 0; i < parts.length; i++) {
+        // The leading field carries the hours and may be a single digit; the
+        // rest are always padded, so anything else is not a time.
+        const pattern = i === 0 ? /^\d{1,3}$/ : /^\d{2}$/;
+        if (!pattern.test(parts[i])) return null;
+        seconds = (seconds * 60) + Number(parts[i]);
+    }
+    return seconds;
+}
+
+/**
+ * The video element the readout should follow.
+ *
+ * Reported: the remaining time stopped counting down while the length beside
+ * it stayed correct. Reproduced: the app rebuilds the player without a
+ * hashchange, so a new <video> appears, and this module kept the one it bound
+ * at attach time. Its currentTime never moves again, so the countdown freezes
+ * on the old video's remainder while the app's own writes keep the new total
+ * fresh — exactly the half-updating readout that was described.
+ *
+ * The duration element is already re-queried on every check for the same
+ * class of reason (it is torn down on a seek); the video element was not.
+ *
+ * Which one, when there are several: a watch page can carry an inline-preview
+ * element besides the player, and querySelector returns whichever comes first
+ * in the document. The one that is playing and has a real duration is the one
+ * the readout is about.
+ */
+function pickVideo() {
+    let fallback = null;
+    try {
+        const all = document.querySelectorAll('video');
+        for (let i = 0; i < all.length; i++) {
+            const el = all[i];
+            if (!el) continue;
+            const usable = isFinite(el.duration) && el.duration > 0;
+            if (usable && !el.paused && el.readyState > 0) return el;
+            if (usable && !fallback) fallback = el;
+            if (!fallback) fallback = el;
+        }
+    } catch (e) { }
+    if (fallback) return fallback;
+    try { return document.querySelector('video'); } catch (e) { return null; }
 }
 
 function findDurationEl() {
@@ -140,8 +203,34 @@ export function finishTimeText(secondsLeft, now) {
  */
 function computeDesiredText(el) {
     if (!video || !video.duration || !isFinite(video.duration)) return null;
-    const total = (el.textContent || '').replace(OURS, '').trim();
+    const raw = el.textContent || '';
+    // Whether what is on screen is this feature's own earlier output.
+    const leftover = OURS.test(raw);
+    let total = raw.replace(OURS, '').trim();
     if (!total) return null;
+
+    // Reported: with the remaining time on, the length of the video stayed at
+    // the first video's 34:18 for every video after it, and switching the
+    // setting off showed the right length again.
+    //
+    // The total is read back from the very element this writes to, and the
+    // guard below used to write the cached string back over anything the app
+    // put there — so the app's new total for the next video was discarded
+    // before it could be read, and the old one was re-derived from our own
+    // text forever. Two things stop that: the guard now recomputes from what
+    // the app wrote (see attach), and a total that is our own leftover is
+    // checked against the video actually playing before it is trusted again.
+    //
+    // Only a leftover is checked. Text the app has just written is taken as
+    // it stands, whatever it says: the duration may not have settled for a
+    // video that is still loading, and the app's wording is the authority for
+    // a live stream or anything else that is not a plain time.
+    if (leftover) {
+        const shown = parseTime(total);
+        if (shown !== null && Math.abs(shown - video.duration) > TOTAL_TOLERANCE_S) {
+            total = formatTime(video.duration);
+        }
+    }
     nativeText = total;
 
     const secondsLeft = Math.max(0, video.duration - video.currentTime);
@@ -157,7 +246,10 @@ function computeDesiredText(el) {
 }
 
 function apply() {
-    if (!video || !enabled()) return;
+    if (!enabled()) return;
+    // Before anything is read: the element may have been replaced since the
+    // last call, and reading the old one is how the countdown froze.
+    if (!liveVideo()) return;
     const el = findDurationEl();
     if (!el) return;
     const next = computeDesiredText(el);
@@ -175,6 +267,43 @@ function restoreNative() {
     if (stripped && el.textContent !== stripped) el.textContent = stripped;
 }
 
+// The events that move the readout. Listed once, because they are added and
+// removed in three places now and a list that drifts leaks listeners.
+const VIDEO_EVENTS = ['timeupdate', 'durationchange', 'seeking', 'seeked', 'ratechange'];
+
+function listen(el) {
+    if (!el) return;
+    for (const name of VIDEO_EVENTS) el.addEventListener(name, apply);
+}
+
+function unlisten(el) {
+    if (!el) return;
+    // Removed rather than left behind: attach runs again on every hashchange,
+    // and the video element is often the same one, so adding without removing
+    // would stack another set of listeners per video.
+    for (const name of VIDEO_EVENTS) el.removeEventListener(name, apply);
+}
+
+/**
+ * Follow the element that is playing now, whichever that is.
+ *
+ * Returns the element to read, having moved the listeners onto it if the app
+ * replaced the one this was bound to.
+ */
+function liveVideo() {
+    const found = pickVideo();
+    if (found && found !== video) {
+        unlisten(video);
+        video = found;
+        listen(video);
+        // Our own text describes the video that has gone; recomputing from it
+        // would keep its total. Let the app's next write provide the new one.
+        desiredText = null;
+        nativeText = null;
+    }
+    return video;
+}
+
 function detach() {
     clearTimeout(attachRetryTimeout);
     attachRetryTimeout = null;
@@ -182,16 +311,7 @@ function detach() {
         guardObserver.disconnect();
         guardObserver = null;
     }
-    if (video) {
-        // Removed rather than left behind: attach runs again on every
-        // hashchange, and the video element is often the same one, so adding
-        // without removing would stack another four listeners per video.
-        video.removeEventListener('timeupdate', apply);
-        video.removeEventListener('durationchange', apply);
-        video.removeEventListener('seeking', apply);
-        video.removeEventListener('seeked', apply);
-        video.removeEventListener('ratechange', apply);
-    }
+    unlisten(video);
     video = null;
 }
 
@@ -199,7 +319,7 @@ function attach() {
     detach();
     if (!enabled()) return;
 
-    video = document.querySelector('video');
+    video = pickVideo();
     const container = findGuardContainer();
 
     if (!video || !container || !findDurationEl()) {
@@ -211,18 +331,49 @@ function attach() {
     desiredText = null;
     nativeText = null;
 
-    video.addEventListener('timeupdate', apply);
-    video.addEventListener('durationchange', apply);
-    video.addEventListener('seeking', apply);
-    video.addEventListener('seeked', apply);
-    // Changing the speed moves the finish time, and nothing else would notice
-    // until the next second ticked.
-    video.addEventListener('ratechange', apply);
+    // timeupdate drives the countdown; durationchange, seeking and seeked
+    // cover the cases where the position jumps; ratechange moves the finish
+    // time, and nothing else would notice until the next second ticked.
+    listen(video);
 
     guardObserver = new MutationObserver(() => {
-        if (desiredText === null) return;
+        // Same reason as in apply: the app may have swapped the player since
+        // the last mutation, and this path runs about once a second.
+        liveVideo();
         const el = findDurationEl();
-        if (el && el.textContent !== desiredText) el.textContent = desiredText;
+        if (!el) return;
+        // Nothing of ours on screen yet — the first mutation of a video, or
+        // the first after the player was swapped. Compute rather than return:
+        // returning here left the new video showing a bare total until the
+        // next timeupdate happened to arrive.
+        if (desiredText !== null && el.textContent === desiredText) return;
+        // The app has written its own text back — about once a second during
+        // playback, and with a new total when the video changes. Recompute
+        // from it rather than forcing the cached string: forcing is what
+        // discarded the new total and left the previous video's length on
+        // screen for good.
+        const next = computeDesiredText(el);
+        if (next !== null) {
+            desiredText = next;
+            if (el.textContent !== desiredText) el.textContent = desiredText;
+            return;
+        }
+        // Nothing computable. Which of the two reasons it is matters:
+        //
+        //   Infinity  a live stream. There is no remainder to count down and
+        //             the app's wording is the authority, so stop holding our
+        //             text over it — otherwise going from a normal video to a
+        //             live one leaves the old video's readout on screen, which
+        //             is the same fault this change is about.
+        //   NaN or 0  the duration is not known yet, a moment that happens on
+        //             every video while it loads. Hold the line, or the
+        //             appended part flickers away and back each second.
+        if (video && video.duration === Infinity) {
+            desiredText = null;
+            return;
+        }
+        // And with nothing of ours to hold either, leave the app's text alone.
+        if (desiredText !== null) el.textContent = desiredText;
     });
     guardObserver.observe(container, { characterData: true, childList: true, subtree: true });
 

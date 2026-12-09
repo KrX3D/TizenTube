@@ -1,23 +1,34 @@
 import { configWrite, configRead } from './config.js';
 import { enablePip } from './features/pictureInPicture.js';
+import { applyRememberedPosition } from './features/resumePosition.js';
 import modernUI, { optionShow } from './ui/settings.js';
 import { speedSettings } from './ui/speedUI.js';
 import { showToast, buttonItem } from './ui/ytUI.js';
 import checkForUpdates from './features/updater.js';
 import { playlistContinue } from './features/playlistContinue.js';
-import { sendTestPing } from './features/logServer.js';
 import { showNumericEditor, saveNumericEditor, cancelNumericEditor } from './ui/numericEditor.js';
-import { sendSyslogTest } from './features/syslog.js';
+import { sendSyslogTest } from './utils/syslog.js';
+import { showRemoteAccessQr, newRemoteAccessPin } from './features/remoteAccess.js';
 import { screenOff } from './features/screenOff.js';
-import { shareCurrentVideo, shareVideo } from './features/qrShare.js';
-import { requestNextAndNavigateChannel, getFeedbackPanelTokens, sendFeedbackToken, addVideoToPlaylist } from './utils/innerTubeCalls.js';
+import { shareCurrentVideo, shareVideo, sharePlaylist } from './features/qrShare.js';
+import { showBrowseTileMenu } from './ui/browseTileMenu.js';
+import { requestNextAndNavigateChannel, getFeedbackPanelTokens, sendFeedbackToken, addVideoToPlaylist, findFeedbackToken } from './utils/innerTubeCalls.js';
 import showGuideSettings from './ui/sidebarModification.js';
 import showLongPressMenuSettings from './ui/longPressMenuSettings.js';
 import showLongPressPlaylists from './ui/longPressPlaylistSettings.js';
 import * as settingsTransferUI from './ui/settingsTransferUI.js';
 import showHiddenChannels from './ui/hiddenChannelsSettings.js';
-import { lockupVideoId } from './features/lockupViewModel.js';
-import { appendFileOnlyLog } from './features/hideWatched.js';
+import showSubscriptionChannels from './ui/subscriptionChannelsSettings.js';
+import showHideWatchedExemptions from './ui/hideWatchedExemptionsSettings.js';
+import { markVideoWatched } from './features/markWatched.js';
+import {
+    toggleChannelNameExemption,
+    toggleChannelPageExemption,
+    togglePlaylistExemption,
+} from './features/hideWatchedExemptions.js';
+import { lockupVideoId } from './utils/lockupViewModel.js';
+import { appendFileOnlyLog } from './utils/log.js';
+import { showRecentSearches, clearRecentSearches } from './features/recentSearches.js';
 import { t } from 'i18next';
 
 
@@ -40,24 +51,6 @@ export function findFunction(funcName) {
     }
 }
 
-// Shared with speedUI.js's blue-button remote-log toggle, so both the
-// settings-menu "Test Log Server Connection" button and the shortcut show
-// the same wording for the same outcome.
-export function showLogServerTestToast(result) {
-    // The test now sends whether or not remote logging is enabled, so a
-    // disabled state is no longer a refusal — it just means the ping went out
-    // while ongoing logging stays off. Reported as its own message rather than
-    // the old "enable it first", which made the button useless for its main
-    // job: confirming the host and port before switching logging on.
-    if (!result.queued) {
-        showToast('TizenTube', t('settings.options.misc.options.logServer.testFailed'));
-    } else if (result.enabled) {
-        showToast('TizenTube', t('settings.options.misc.options.logServer.testQueued'));
-    } else {
-        showToast('TizenTube', t('settings.options.misc.options.logServer.testSentButOff'));
-    }
-}
-
 // Patch resolveCommand to be able to change TizenTube settings
 
 // NOTE: mods/features/captionStylePersistence.js also independently wraps
@@ -74,6 +67,50 @@ export function patchResolveCommand() {
 
             const ogResolve = window._yttv[key].instance.resolveCommand;
             window._yttv[key].instance.resolveCommand = function (cmd, _) {
+                // Every long press the app opens a menu for comes through
+                // here, which is what makes this the one place that can answer
+                // the question two guesses have now failed to.
+                //
+                // Reported three times: long pressing a playlist in the
+                // library shows nothing. The menus are attached — a capture
+                // has 110 of them — and the enriched diagnostic ruled out both
+                // of my theories: the tiles are TILE_STYLE_YTLR_DEFAULT, the
+                // same style the working video menu uses, with a thumbnail and
+                // one entry. So the attachment is right and the remaining
+                // question is whether the TV fires the gesture at all for a
+                // tile that is not a video.
+                //
+                // This line distinguishes the three possibilities outright:
+                //   nothing logged on a long press  the gesture is never bound
+                //                                   for these tiles, and no
+                //                                   menu we attach can help
+                //   logged with our id present      the menu opens and fails
+                //                                   to draw
+                //   logged without our id           something removes it
+                //                                   between us and the dialog
+                if (cmd?.showMenuCommand) {
+                    try {
+                        const menuItems = cmd.showMenuCommand?.menu?.menuRenderer?.items || [];
+                        appendFileOnlyLog('longPress.menuOpened', {
+                            contentId: cmd.showMenuCommand.contentId || null,
+                            title: cmd.showMenuCommand.title?.simpleText || null,
+                            entries: menuItems.length,
+                            // The tag longPressMenu.js puts on our entries,
+                            // read directly rather than through its
+                            // menuItemId: importing that would close a cycle
+                            // through innerTubeCalls.js, which imports this
+                            // file.
+                            ids: menuItems.map((entry) => (entry && entry.__ttMenuId) || null),
+                            // What the dialog has to draw a header from. An
+                            // empty thumbnail list or a missing title is the
+                            // other way a menu that opens can still show
+                            // nothing, and neither is visible from the
+                            // attachment side.
+                            thumbs: (cmd.showMenuCommand.thumbnail?.thumbnails || []).length,
+                            subtitle: cmd.showMenuCommand.subtitle?.simpleText || null,
+                        });
+                    } catch (_) { }
+                }
                 if (cmd.setClientSettingEndpoint) {
                     // Command to change client settings. Use TizenTube configuration to change settings.
                     for (const settings of cmd.setClientSettingEndpoint.settingDatas) {
@@ -90,14 +127,6 @@ export function patchResolveCommand() {
                                     }
                                     configWrite(setting.clientSettingEnum.item, arr);
                                 } else configWrite(setting.clientSettingEnum.item, value);
-
-                                // Auto-verify the connection the moment Remote
-                                // Logging gets turned on from the settings menu,
-                                // instead of requiring a separate trip to the
-                                // "Test Log Server Connection" button.
-                                if (setting.clientSettingEnum.item === 'logServerEnabled' && value === true) {
-                                    showLogServerTestToast(sendTestPing());
-                                }
                             }
                         } else if (settings.clientSettingEnum.item === 'I18N_LANGUAGE') {
                             const lang = settings.stringValue;
@@ -128,7 +157,13 @@ export function patchResolveCommand() {
                     // Patch the playback settings popup to use TizenTube speed settings
                     const items = cmd.openPopupAction.popup.overlaySectionRenderer.overlay.overlayTwoPanelRenderer.actionPanel.overlayPanelRenderer.content.overlayPanelItemListRenderer.items;
                     for (const item of items) {
-                        if (item?.compactLinkRenderer?.icon?.iconType === 'SLOW_MOTION_VIDEO') {
+                        // Both names, because YouTube renamed this icon and
+                        // the speed menu stopped being found by the old one
+                        // (upstream 1bf5a67e, reisxd/TizenTube#697). Matching
+                        // either means it keeps working on whichever build of
+                        // the app a TV happens to be served.
+                        const iconType = item?.compactLinkRenderer?.icon?.iconType;
+                        if (iconType === 'SLOW_MOTION_VIDEO' || iconType === 'SPEEDOMETER') {
                             item.compactLinkRenderer.subtitle && (item.compactLinkRenderer.subtitle.simpleText = t('player.withTizenTube'));
                             item.compactLinkRenderer.serviceEndpoint = {
                                 clickTrackingParams: "null",
@@ -202,12 +237,15 @@ export function patchResolveCommand() {
                 } else if (cmd?.watchEndpoint?.videoId) {
                     // Basic-tier navigation trail: which video was opened, and
                     // from where. Page changes are already covered by
-                    // page.store in hideWatched.js.
+                    // page.store in utils/page.js.
                     appendFileOnlyLog('nav.video.open', {
                         videoId: cmd.watchEndpoint.videoId,
                         page: window.__ttLastDetectedPage || null,
                         playlistId: cmd.watchEndpoint.playlistId || null,
                     });
+                    // A tile from a page loaded before this video was
+                    // watched carries a stale resume time.
+                    applyRememberedPosition(cmd.watchEndpoint);
                     window.isPipPlaying = false;
                     const ytlrPlayerContainer = document.querySelector('ytlr-player-container');
                     ytlrPlayerContainer.style.removeProperty('z-index');
@@ -244,7 +282,66 @@ export function patchResolveCommand() {
                     }
                 }
 
-                return ogResolve.call(this, cmd, _);
+                // What the app itself makes of a menu command, which is the
+                // one link in this chain still unobserved.
+                //
+                // From the 20 October capture, long pressing a playlist tile
+                // in the library and a video tile seconds apart on the same
+                // page:
+                //
+                //   playlist  menuOpened {contentId:"VLPLhUcIRiMP5gi…",
+                //               entries:2, ids:["openPlaylist",
+                //               "showWatchedPlaylist"]}
+                //             probe      {menu:1, cmds:["clickTrackingParams"]}
+                //
+                //   video     menuOpened {contentId:"xvojRkY-3Ms", entries:3}
+                //             probe      {menu:1, cmds:["clickTrackingParams",
+                //               "openPopupAction","signalAction",
+                //               "showHintCommand"]}
+                //
+                // So our command arrives intact, with our entries in it, and
+                // for a video the app then resolves openPopupAction — the
+                // thing that actually puts the dialog on screen. For the
+                // playlist it resolves nothing further at all. The menu is
+                // built, dispatched and accepted, and the app's own handler
+                // declines to display it.
+                //
+                // Three ways that can happen and no way yet to tell them
+                // apart: the handler throws, it returns without acting, or it
+                // acts and draws nothing. Only menu commands are wrapped, so
+                // this costs nothing for the thousands of other commands.
+                // A browse tile's menu is ours to draw. The app accepts the
+                // command, returns true and issues no openPopupAction for
+                // these — eight attempts at shaping the command could not
+                // change that, because what it objects to is the tile, and a
+                // command cannot reach that. So this one never goes through.
+                if (cmd?.showMenuCommand?.__ttBrowseTileMenu) {
+                    if (showBrowseTileMenu(cmd)) return true;
+                    // Drawing failed, which should not happen. Let the app
+                    // have it rather than swallow the press entirely.
+                    appendFileOnlyLog('longPress.browseMenuFellBack', {
+                        contentId: cmd.showMenuCommand.contentId || null,
+                    });
+                }
+                if (!cmd?.showMenuCommand) return ogResolve.call(this, cmd, _);
+                try {
+                    const outcome = ogResolve.call(this, cmd, _);
+                    appendFileOnlyLog('longPress.menuHandled', {
+                        contentId: cmd.showMenuCommand.contentId || null,
+                        returned: outcome === undefined ? 'undefined' : String(outcome),
+                        type: typeof outcome,
+                    });
+                    return outcome;
+                } catch (err) {
+                    // Rethrown, so the app behaves exactly as it did before
+                    // this was watched. The point is only to see it.
+                    appendFileOnlyLog('longPress.menuThrew', {
+                        contentId: cmd.showMenuCommand.contentId || null,
+                        msg: String(err?.message || err),
+                        where: String(err?.stack || '').split('\n').slice(0, 3).join(' | '),
+                    });
+                    throw err;
+                }
             }
         }
     }
@@ -336,6 +433,9 @@ function customAction(action, parameters) {
         case 'SHARE_VIDEO':
             shareVideo(parameters?.videoId);
             break;
+        case 'SHARE_PLAYLIST':
+            sharePlaylist(parameters?.playlistId);
+            break;
         case 'HIDE_CHANNEL': {
             const name = String(parameters?.name || '').trim();
             if (!name) {
@@ -354,8 +454,77 @@ function customAction(action, parameters) {
         case 'SHOW_HIDDEN_CHANNELS':
             showHiddenChannels('hiddenChannels');
             break;
+        // The three exemptions from hiding watched videos. Each toggles, and
+        // the toast has to say which way it went, so the toggle reports back
+        // whether the thing is now exempt rather than the caller assuming.
+        case 'TOGGLE_HIDE_WATCHED_PLAYLIST': {
+            const nowExempt = togglePlaylistExemption(parameters?.playlistId, parameters?.title);
+            if (nowExempt === null) break;
+            showToast('TizenTube', nowExempt
+                ? t('toasts.hideWatchedPlaylistExempt')
+                : t('toasts.hideWatchedPlaylistHidingAgain'));
+            break;
+        }
+        case 'TOGGLE_HIDE_WATCHED_CHANNEL_PAGE': {
+            const nowExempt = toggleChannelPageExemption(parameters?.browseId, parameters?.title);
+            if (nowExempt === null) break;
+            showToast('TizenTube', nowExempt
+                ? t('toasts.hideWatchedChannelPageExempt')
+                : t('toasts.hideWatchedChannelPageHidingAgain'));
+            break;
+        }
+        case 'TOGGLE_HIDE_WATCHED_CHANNEL': {
+            const name = String(parameters?.name || '').trim();
+            if (!name) {
+                // The same dead end "Hide this channel" guards against: nothing
+                // on the tile said which channel it belongs to.
+                showToast('TizenTube', t('toasts.channelHideFailed'));
+                break;
+            }
+            const nowExempt = toggleChannelNameExemption(name);
+            if (nowExempt === null) break;
+            showToast('TizenTube', nowExempt
+                ? t('toasts.hideWatchedChannelExempt', { name })
+                : t('toasts.hideWatchedChannelHidingAgain', { name }));
+            break;
+        }
+        case 'MARK_WATCHED': {
+            const videoId = parameters?.videoId;
+            if (!videoId) break;
+            // The toast waits for the answer rather than claiming success up
+            // front: whether this reached the account is exactly the thing
+            // worth knowing, since reaching it is the point of the feature.
+            showToast('TizenTube', t('toasts.markWatchedWorking'));
+            markVideoWatched(videoId, parameters?.params).then((how) => {
+                // Two outcomes now, not three: either YouTube took it and the
+                // video is hidden everywhere, or it did not and the video is
+                // hidden nowhere.
+                if (how === 'account') showToast('TizenTube', t('toasts.markWatchedOnAccount'));
+                else showToast('TizenTube', t('toasts.markWatchedFailed'));
+            }, () => showToast('TizenTube', t('toasts.markWatchedFailed')));
+            break;
+        }
+        case 'SHOW_RECENT_SEARCHES':
+            showRecentSearches();
+            break;
+        case 'CLEAR_RECENT_SEARCHES':
+            clearRecentSearches();
+            showToast(t('recentSearches.title'), t('recentSearches.cleared'));
+            break;
+        case 'SHOW_HIDE_WATCHED_EXEMPTIONS':
+            showHideWatchedExemptions('hideWatchedExemptions');
+            break;
+        case 'REMOVE_HIDE_WATCHED_EXEMPTION':
+            showHideWatchedExemptions('REMOVE_HIDE_WATCHED_EXEMPTION', parameters);
+            break;
         case 'UNHIDE_CHANNEL':
             showHiddenChannels('UNHIDE_CHANNEL', parameters);
+            break;
+        case 'SHOW_SUBSCRIPTION_CHANNEL_FILTER':
+            showSubscriptionChannels('subscriptionChannelFilter');
+            break;
+        case 'TOGGLE_SUBSCRIPTION_CHANNEL':
+            showSubscriptionChannels('TOGGLE_SUBSCRIPTION_CHANNEL', parameters);
             break;
         case 'GO_TO_CHANNEL':
             requestNextAndNavigateChannel(parameters);
@@ -461,19 +630,20 @@ function customAction(action, parameters) {
             break;
         case 'SYSLOG_TEST': {
             const result = sendSyslogTest();
-            // Mirrors the log server's test: a disabled output is no longer a
-            // refusal, so the outcomes are no-host, failed, sent, and
-            // sent-while-output-is-off.
+            // A disabled output is not a refusal, so the outcomes are
+            // no-host, failed, sent, and sent-while-output-is-off.
             if (result.noHost) showToast('TizenTube', t('settings.options.misc.options.syslog.testNoHost'));
             else if (!result.queued) showToast('TizenTube', t('settings.options.misc.options.syslog.testFailed'));
             else if (result.enabled) showToast('TizenTube', t('settings.options.misc.options.syslog.testQueued'));
             else showToast('TizenTube', t('settings.options.misc.options.syslog.testSentButOff'));
             break;
         }
-        case 'LOG_SERVER_TEST_PING': {
-            showLogServerTestToast(sendTestPing());
+        case 'REMOTE_ACCESS_SHOW':
+            showRemoteAccessQr();
             break;
-        }
+        case 'REMOTE_ACCESS_NEW_PIN':
+            newRemoteAccessPin();
+            break;
     }
 }
 
@@ -507,12 +677,48 @@ async function markFeedback(parameters, tokenIndex, showReasons) {
             return;
         }
 
-        const buttons = reasons.map((reason) => buttonItem(
-            { title: extractFeedbackText(reason.title) },
+        // reason.title and reason.token are where these used to be.
+        //
+        // reisxd/TizenTube#720 reports that YouTube now wraps each reason in a
+        // dismissalReasonTextRenderer, with the label under `text` and the
+        // token under feedback.feedbackEndpoint.feedbackToken. Read the old
+        // way, that gives a dialog of blank rows that do nothing when pressed:
+        // extractFeedbackText(undefined) is the empty string, and a
+        // FEEDBACK_REASON carrying token: undefined cannot be sent. Both are
+        // read now, and the token by searching rather than by naming a path —
+        // findFeedbackToken already exists for exactly this, because the shape
+        // has moved before and the panel tokens are found the same way.
+        const readReason = (reason) => {
+            const wrapped = reason && reason.dismissalReasonTextRenderer;
+            const label = extractFeedbackText((wrapped && wrapped.text) || (reason && reason.title));
+            const token = (reason && typeof reason.token === 'string' && reason.token)
+                || findFeedbackToken(reason)
+                || null;
+            return { label, token };
+        };
+
+        const readable = reasons.map(readReason).filter((entry) => entry.label && entry.token);
+        if (readable.length !== reasons.length) {
+            // A row with no label or no token is worse than no row: it is a
+            // dialog that looks like it works. Said out loud so the next shape
+            // change is a line in a capture rather than a silent blank.
+            appendFileOnlyLog('feedback.reasonUnreadable', {
+                reasons: reasons.length,
+                readable: readable.length,
+                keys: reasons.map((reason) => Object.keys(reason || {})[0] || '?'),
+            });
+        }
+        if (!readable.length) {
+            showToast('TizenTube', t('toasts.feedbackSent'));
+            return;
+        }
+
+        const buttons = readable.map((entry) => buttonItem(
+            { title: entry.label },
             null,
             [
                 { signalAction: { signal: 'POPUP_BACK' } },
-                { customAction: { action: 'FEEDBACK_REASON', parameters: { token: reason.token } } }
+                { customAction: { action: 'FEEDBACK_REASON', parameters: { token: entry.token } } }
             ]
         ));
         showModal(extractFeedbackText(dismissal.dismissalReasonsPrompt), overlayPanelItemListRenderer(buttons), 'tt-feedback-reasons');

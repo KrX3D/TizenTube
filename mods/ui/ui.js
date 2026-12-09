@@ -8,8 +8,12 @@ import modernUI from './settings.js';
 import resolveCommand, { patchResolveCommand } from '../resolveCommand.js';
 import { pipToFullscreen } from '../features/pictureInPicture.js';
 import { noteReload, recentReload, clearReloadNote } from '../features/reloadCoordinator.js';
-import { appendFileOnlyLog } from '../features/hideWatched.js';
+import { refreshIfFirstResponseMissed } from '../features/missedFirstResponse.js';
+import { reopenVideoAfterReload } from '../features/resumeOutOfVideo.js';
+import { openLaunchAction } from '../features/homeBarPreview.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 import getCommandExecutor from './customCommandExecution.js';
+import { ensureGuideFiltered } from '../features/guideFilterGuard.js';
 import { t } from 'i18next';
 
 // It just works, okay?
@@ -132,21 +136,11 @@ function execute_once_dom_loaded() {
     true
   );
 
-  // window.__ttStandalone is set by injector.js on the CDP-injection path,
-  // where this page is real youtube.com, not localhost — see logServer.js
-  // for the same detection.
-  const isStandalone = window.location.hostname === 'localhost' || window.__ttStandalone === true;
-
   try {
     uiContainer.innerHTML = `
 <h1>TizenTube Theme Configuration</h1>
 <label for="__barColor">Navigation Bar Color: <input type="text" id="__barColor"/></label>
 <label for="__routeColor">Main Content Color: <input type="text" id="__routeColor"/></label>
-${isStandalone ? `
-<h1>Remote Log Server (Standalone)</h1>
-<label for="__logServerHost">Receiver PC IP: <input type="text" id="__logServerHost"/></label>
-<label for="__logServerPort">Receiver Port: <input type="text" id="__logServerPort"/></label>
-` : ''}
 <div><small>Sponsor segments skipping - https://sponsor.ajay.app</small></div>
 `;
     document.querySelector('body').appendChild(uiContainer);
@@ -163,24 +157,6 @@ ${isStandalone ? `
       updateStyle();
     });
 
-    if (isStandalone) {
-      uiContainer.querySelector('#__logServerHost').value = configRead('logServerHost');
-      uiContainer.querySelector('#__logServerHost').addEventListener('change', (evt) => {
-        configWrite('logServerHost', evt.target.value.trim());
-      });
-
-      uiContainer.querySelector('#__logServerPort').value = configRead('logServerPort');
-      uiContainer.querySelector('#__logServerPort').addEventListener('change', (evt) => {
-        // Number(x) || 3030 previously treated 0 the same as genuinely
-        // invalid input (empty string, non-numeric) — both are falsy, so
-        // clearing the field or typing "0" silently snapped back to 3030
-        // with no indication the entered value was rejected.
-        const parsed = Number(evt.target.value);
-        const port = Number.isFinite(parsed) && parsed > 0 ? parsed : 3030;
-        evt.target.value = port;
-        configWrite('logServerPort', port);
-      });
-    }
   } catch (e) { }
 
   var eventHandler = (evt) => {
@@ -248,7 +224,15 @@ ${isStandalone ? `
     }, 2000);
   }
 
-  if (configRead('reloadHomeOnStartup')) {
+  // A wake reload during a video went to Home instead; play the video again.
+  // See resumeOutOfVideo.js.
+  reopenVideoAfterReload(resolveCommand);
+  // Started from a tile on the TV home bar: open what it asked for, and do not
+  // let the startup reload below replace it. See homeBarPreview.js.
+  const launchedFromTile = openLaunchAction(resolveCommand);
+  if (launchedFromTile) appendFileOnlyLog('reload.startup_skipped', { reason: 'homeBarTile' });
+
+  if (!launchedFromTile && configRead('reloadHomeOnStartup')) {
     // Not after the page has just been reloaded for waking up: the feed is as
     // fresh as this would make it, and doing it anyway is the second of the
     // three reloads reported after powering the TV on.
@@ -256,6 +240,9 @@ ${isStandalone ? `
     if (justReloaded) {
       appendFileOnlyLog('reload.startup_skipped', justReloaded);
       clearReloadNote();
+      // The skipped refetch is also what normally replaces a first response
+      // parsed before the mod was in place; see missedFirstResponse.js.
+      refreshIfFirstResponseMissed(() => resolveCommand({ signalAction: { signal: 'SOFT_RELOAD_PAGE' } }));
     } else if (configRead('launchToOnStartup')) {
       noteReload('startup_launch_to');
       resolveCommand(JSON.parse(configRead('launchToOnStartup')));
@@ -273,6 +260,9 @@ ${isStandalone ? `
   if (commandExecutor) {
     commandExecutor.executeFunction(new commandExecutor.commandFunction('reloadGuideAction'));
   }
+  // That reload can come too early to matter; check a guide actually went
+  // through the sidebar filter. See guideFilterGuard.js.
+  ensureGuideFiltered(getCommandExecutor);
 
   // Fix UI issues, again. Love, Googol.
 

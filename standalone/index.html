@@ -44,20 +44,110 @@
         // Earliest possible diagnostic hook — runs before the service is even
         // launched, so it can catch failures the service's own self-logging
         // never gets a chance to (e.g. launchAppControl's callback never
-        // firing at all). Same /tv-log target and payload shape as the
-        // service's own relayLog, so scripts/log-receiver/receiver.ps1 needs
-        // no changes.
-        // No address is written down here any more. index.html cannot read the
-        // page's settings — those live in localStorage on a different origin —
-        // so instead of carrying a constant it hands its lines to the service,
-        // which knows the receiver the user configured in the settings menu and
-        // persists it across restarts.
+        // firing at all). The lines go to the service, which keeps them for the
+        // remote access page (port 8098).
         //
         // The service is not listening yet when the first lines are produced, so
         // they are buffered and flushed as soon as it answers. Bounded, because
         // a service that never comes up must not grow this forever.
         var MAX_BUFFERED_LOGS = 100;
         var bufferedLogs = [];
+
+        // Every line above goes to the service, which means a service that never
+        // answers takes the account of its own failure with it — the reason the
+        // 6.5 failure has no capture. These breadcrumbs go to this page's own
+        // localStorage instead, which needs nothing and no one, and are handed
+        // over the next time the service does answer. So a start that dies
+        // silently is read back on the next start that works.
+        //
+        // This page's origin is the widget's own, so this storage is private to
+        // it and survives the TV being switched off. Reinstalling clears it,
+        // which is worth knowing: reinstall after a failure and the breadcrumbs
+        // go with it.
+        var BREADCRUMB_KEY = 'ttStartupBreadcrumbs';
+        var MAX_BREADCRUMBS = 40;
+        var startedAt = Date.now();
+
+        function breadcrumb(stage, detail) {
+            try {
+                var all = [];
+                try { all = JSON.parse(window.localStorage.getItem(BREADCRUMB_KEY) || '[]'); } catch (e) { all = []; }
+                if (!(all instanceof Array)) all = [];
+                all.push({ ts: new Date().toISOString(), at: Date.now() - startedAt, stage: String(stage), detail: detail === undefined ? null : detail });
+                while (all.length > MAX_BREADCRUMBS) all.shift();
+                window.localStorage.setItem(BREADCRUMB_KEY, JSON.stringify(all));
+            } catch (e) { }
+        }
+
+        // Stages a start is meant to end at.
+        var TERMINAL_STAGES = ['cdp-handoff', 'proxy-nav'];
+
+        // Below this, a start that stopped short of a decision is the platform
+        // replacing the page, not a fault.
+        //
+        // This read "DIED AT" for any start that did not reach a terminal
+        // stage, and a capture showed why that is too eager: a start lasting
+        // 741ms and ending at health-ok, twice, in the same minute as one that
+        // reached cdp-handoff. That is the documented auto-relaunch — the app
+        // hands off, exits, and Tizen starts the launcher again — so the run
+        // ends before any decision is recorded and nothing is wrong. Calling
+        // that a death would bury the real hang, which sits for minutes.
+        var SHORT_START_MS = 10000;
+
+        function reportPreviousStart() {
+            try {
+                var all = [];
+                try { all = JSON.parse(window.localStorage.getItem(BREADCRUMB_KEY) || '[]'); } catch (e) { return; }
+                if (!(all instanceof Array) || !all.length) return;
+                window.localStorage.removeItem(BREADCRUMB_KEY);
+                var last = all[all.length - 1];
+                var trail = ', ' + all.length + ' stages: ' + JSON.stringify(all);
+                if (TERMINAL_STAGES.indexOf(last.stage) !== -1) {
+                    sendLog('INFO', 'previous start reached "' + last.stage + '" after ' + last.at + 'ms ('
+                        + last.ts + ')' + trail);
+                    return;
+                }
+                if (last.at < SHORT_START_MS) {
+                    sendLog('INFO', 'previous start ended at "' + last.stage + '" after only ' + last.at
+                        + 'ms (' + last.ts + '), which is the app being relaunched rather than a fault' + trail);
+                    return;
+                }
+                sendLog('ERROR', 'previous start STALLED AT "' + last.stage + '" for ' + last.at + 'ms ('
+                    + last.ts + ') without reaching a decision' + trail);
+            } catch (e) { }
+        }
+
+        // The service's own account of itself: uptime above all, which says
+        // whether this start is talking to a fresh process or to one that has
+        // been up for days. A request that never comes back is the finding.
+        function reportServiceHealth() {
+            var asked = Date.now();
+            var settled = false;
+            try {
+                var timer = setTimeout(function () {
+                    if (settled) return;
+                    settled = true;
+                    breadcrumb('health-timeout');
+                    sendLog('ERROR', 'health did not answer within 3000ms - the service holds the port but is not serving');
+                }, 3000);
+                fetch('http://localhost:8099/tizentube/health')
+                    .then(function (r) { return r.json(); })
+                    .then(function (h) {
+                        if (settled) return;
+                        settled = true;
+                        clearTimeout(timer);
+                        breadcrumb('health-ok', h.uptimeSec);
+                        sendLog('INFO', 'service health after ' + (Date.now() - asked) + 'ms: ' + JSON.stringify(h));
+                    })
+                    .catch(function (e) {
+                        if (settled) return;
+                        settled = true;
+                        clearTimeout(timer);
+                        breadcrumb('health-unreachable');
+                        sendLog('INFO', 'health unreachable (normal before the service is up): ' + (e && e.message || e));
+                    });
+            } catch (e) { }
+        }
 
         function postLog(entry) {
             return fetch('http://localhost:8099/tizentube/log', {
@@ -101,6 +191,8 @@
         }
 
         sendLog('INFO', 'index.html script started');
+        reportPreviousStart();
+        breadcrumb('script-started');
 
         tizen.tvinputdevice.registerKey("ColorF0Red");
         tizen.tvinputdevice.registerKey("ColorF1Green");
@@ -155,13 +247,22 @@
                 .then(r => r.json())
                 .then(res => {
                     sendLog('INFO', 'getState resolved: ' + JSON.stringify(res));
+                    startPreviewService();
                     if (res.canConnectToDaemon && !res.isConnecting) {
                         sendLog('INFO', 'Taking CDP-injection path, launching debugger and exiting');
-                        fetch(`http://localhost:8099/tizentube/debugger${args ? `?${args}` : ''}`);
+                        breadcrumb('cdp-handoff');
+                        // A home bar tile's request rides along as ttLaunch; the
+                        // service takes it out before anything reaches YouTube.
+                        var tile = tileLaunchAction();
+                        var query = [args, tile ? 'ttLaunch=' + encodeURIComponent(tile) : ''].filter(Boolean).join('&');
+                        fetch(`http://localhost:8099/tizentube/debugger${query ? `?${query}` : ''}`);
                         tizen.application.getCurrentApplication().exit();
                     } else if (!res.canConnectToDaemon) {
                         sendLog('INFO', 'Taking proxy path, navigating to localhost:8099/tv');
-                        location.href = `http://localhost:8099/tv?additionalDataUrl=http%3A%2F%2Flocalhost%3A8095%2Fdial%2Fapps%2FYouTube${args ? `&${args}` : ''}`
+                        breadcrumb('proxy-nav');
+                        handOverTileLaunch(function () {
+                            location.href = `http://localhost:8099/tv?additionalDataUrl=http%3A%2F%2Flocalhost%3A8095%2Fdial%2Fapps%2FYouTube${args ? `&${args}` : ''}`
+                        });
                     } else if (connectingPolls < MAX_CONNECTING_POLLS) {
                         // canConnectToDaemon && isConnecting: a connection attempt is
                         // (or was) already in progress. Neither branch above matched,
@@ -179,7 +280,10 @@
                         // fall back to the proxy instead of sitting on the splash
                         // screen indefinitely, which is what this state used to do.
                         sendLog('ERROR', 'isConnecting still true after ' + MAX_CONNECTING_POLLS + ' polls, falling back to proxy path');
-                        location.href = `http://localhost:8099/tv?additionalDataUrl=http%3A%2F%2Flocalhost%3A8095%2Fdial%2Fapps%2FYouTube${args ? `&${args}` : ''}`
+                        breadcrumb('proxy-nav', 'after isConnecting gave up');
+                        handOverTileLaunch(function () {
+                            location.href = `http://localhost:8099/tv?additionalDataUrl=http%3A%2F%2Flocalhost%3A8095%2Fdial%2Fapps%2FYouTube${args ? `&${args}` : ''}`
+                        });
                     }
                 }).catch((err) => {
                     // The service takes a couple of seconds to come up, and every
@@ -196,6 +300,7 @@
                         return;
                     }
                     sendLog('ERROR', 'getState still failing after ' + MAX_STARTUP_RETRIES + ' retries, reloading: ' + (err && err.message || err));
+                    breadcrumb('getState-gave-up', String(err && err.message || err));
                     window.location.reload();
                 });
         }
@@ -227,11 +332,13 @@
         var STATUS_TEXT = {
             en: {
                 waiting: 'Waiting for the network\u2026 ({s}s)',
-                continuing: 'Still no network, starting anyway\u2026'
+                continuing: 'Still no network, starting anyway\u2026',
+                dns: 'Network is up but names cannot be resolved (DNS). Waiting\u2026 ({s}s)'
             },
             de: {
                 waiting: 'Warte auf das Netzwerk\u2026 ({s}s)',
-                continuing: 'Immer noch kein Netzwerk, starte trotzdem\u2026'
+                continuing: 'Immer noch kein Netzwerk, starte trotzdem\u2026',
+                dns: 'Netzwerk da, aber Namen k\u00f6nnen nicht aufgel\u00f6st werden (DNS). Warte\u2026 ({s}s)'
             }
         };
 
@@ -239,36 +346,120 @@
             try {
                 var el = document.getElementById('tt-status');
                 if (!el) return;
+                // null clears it, which is how a wait that ended removes its
+                // own line instead of leaving a number frozen on screen.
                 if (!key) { el.textContent = ''; return; }
                 var lang = String(navigator.language || 'en').toLowerCase().indexOf('de') === 0 ? 'de' : 'en';
                 el.textContent = STATUS_TEXT[lang][key].replace('{s}', String(seconds || 0));
             } catch (e) { }
         }
 
+        // Whether the link is up but names cannot be resolved.
+        //
+        // Captured on the 6.5: a video froze with its buffer drained to zero
+        // while the page itself kept running, every page then failed, and a
+        // restart landed on the webview's own error page reading
+        // ERR_NAME_NOT_RESOLVED with an untranslated Tizen string id. The TV
+        // had lost DNS. navigator.onLine stays true for that — the link is
+        // there — so the check below was skipped and this page handed over to
+        // YouTube, which could only fail.
+        //
+        // An address needs no resolving, so a probe to one tells the two apart:
+        // if the IP answers and the name does not, it is DNS, and that has a
+        // specific remedy (a static DNS server on the TV or in the router)
+        // which "no network" does not.
+        var DNS_PROBE_URL = 'http://1.1.1.1/';
+        var DNS_PROBE_TIMEOUT_MS = 3000;
+
+        function probeByAddress(whenDone) {
+            var settled = false;
+            function finish(reachable) {
+                if (settled) return;
+                settled = true;
+                whenDone(reachable);
+            }
+            try {
+                var timer = setTimeout(function () { finish(false); }, DNS_PROBE_TIMEOUT_MS);
+                fetch(DNS_PROBE_URL, { mode: 'no-cors', cache: 'no-store' })
+                    .then(function () { clearTimeout(timer); finish(true); })
+                    .catch(function () { clearTimeout(timer); finish(false); });
+            } catch (e) {
+                finish(false);
+            }
+        }
+
+        // How long a wait has to last before it is worth putting on screen.
+        //
+        // Reported: a network label with "0s" appeared on every start and on
+        // every resume, and never showed anything but 0s. Both halves were one
+        // mistake of mine — the early return below went missing when the DNS
+        // probe was added, so every start entered this wait, announced itself,
+        // and then handed over a moment later with the counter never having
+        // been updated.
+        //
+        // Nothing is shown now until the wait has actually lasted, and while
+        // it lasts the number is ticked every second rather than only when an
+        // attempt happens to end.
+        var STATUS_AFTER_MS = 2000;
+        var statusTicker = null;
+
+        function stopStatusTicker() {
+            if (statusTicker === null) return;
+            clearInterval(statusTicker);
+            statusTicker = null;
+            setStatus(null);
+        }
+
         function waitForNetworkThen(next) {
             var started = Date.now();
             var attempts = 0;
             var delay = 1000;
+            // Set once the address answers while the name does not.
+            var looksLikeDns = false;
 
+            // The ordinary case: the link is there, so there is nothing to
+            // wait for, nothing to say, and nothing to probe. Deliberately
+            // before everything else — a check that misbehaved on some
+            // firmware must not be able to slow down a normal start.
             if (navigator.onLine !== false) {
                 next();
                 return;
             }
+
+            // On screen this is "Warte auf das Netzwerk…", which is what a
+            // stalled start looks like to the user, so the trail says whether
+            // it was waiting and for how long.
+            breadcrumb('network-wait');
             sendLog('INFO', 'Started offline, waiting for the network before loading YouTube');
-            setStatus('waiting', 0);
+            statusTicker = setInterval(function () {
+                var waited = Date.now() - started;
+                if (waited < STATUS_AFTER_MS) return;
+                setStatus(looksLikeDns ? 'dns' : 'waiting', Math.round(waited / 1000));
+            }, 1000);
 
             function retry(reason) {
                 if (Date.now() - started >= NETWORK_WAIT_MAX_MS) {
                     // Past this point waiting further is not helping; proceed and
                     // let the existing paths do what they did before this check.
                     sendLog('ERROR', 'Network still not ready after ' + (Date.now() - started) + 'ms (' + reason + '), continuing anyway');
+                    clearInterval(statusTicker);
+                    statusTicker = null;
                     setStatus('continuing');
                     next();
                     return;
                 }
-                setStatus('waiting', Math.round((Date.now() - started) / 1000));
                 if (attempts === 1 || attempts % 5 === 0) {
                     sendLog('INFO', 'Waiting for network (' + reason + ', attempt ' + attempts + ')');
+                    // Asked once the name probe has failed, and only then: on a
+                    // normal start nothing here runs at all.
+                    probeByAddress(function (reachable) {
+                        if (!reachable || looksLikeDns) return;
+                        looksLikeDns = true;
+                        breadcrumb('dns-failure');
+                        sendLog('ERROR', 'The network is up (' + DNS_PROBE_URL + ' answered) but names cannot be resolved. '
+                            + 'This is DNS, not connectivity: the player starves as its segment hosts stop resolving, and a '
+                            + 'restart lands on ERR_NAME_NOT_RESOLVED. Set a static DNS server on the TV or in the router.');
+                    });
                 }
                 // Whichever comes first — the delay or the link coming back —
                 // runs the next attempt, and cancels the other. Leaving the
@@ -307,6 +498,8 @@
                         finished = true;
                         clearTimeout(timer);
                         sendLog('INFO', 'Network ready after ' + (Date.now() - started) + 'ms, ' + attempts + ' check(s)');
+                        breadcrumb('network-ready', Date.now() - started);
+                        stopStatusTicker();
                         next();
                     })
                     .catch(function (e) {
@@ -320,13 +513,71 @@
             attempt();
         }
 
+        // TizenTube's row on the TV home bar (see preview/preview.js and
+        // mods/features/homeBarPreview.js). Started on every app start so the
+        // stored row is published without waiting for the system's ten-minute
+        // round.
+        var previewServiceStarted = false;
+        function startPreviewService() {
+            if (previewServiceStarted) return;
+            previewServiceStarted = true;
+            try {
+                tizen.application.launchAppControl(
+                    new tizen.ApplicationControl('http://tizen.org/appcontrol/operation/pick', null, 'image/jpeg', null,
+                        [new tizen.ApplicationControlData('caller', ['ForegroundApp'])]),
+                    pkgId + '.PreviewService',
+                    function () { },
+                    function (e) { sendLog('WARN', 'PreviewService launch failed: ' + (e && e.message || e)); }
+                );
+            } catch (e) {
+                sendLog('WARN', 'PreviewService launch threw: ' + (e && e.message || e));
+            }
+        }
+
+        // A tile on the home bar starts the app with its action_data under the
+        // key PAYLOAD, as {"values":"<action_data>"}; ours is {"v":id} or
+        // {"p":playlistId}. Returned as a string for the service, or ''.
+        function tileLaunchAction() {
+            try {
+                var data = tizen.application.getCurrentApplication().getRequestedAppControl().appControl.data || [];
+                for (var i = 0; i < data.length; i++) {
+                    if (data[i].key !== 'PAYLOAD' || !data[i].value) continue;
+                    var outer = JSON.parse(data[i].value[0]);
+                    var values = outer && outer.values;
+                    var action = typeof values === 'string' ? JSON.parse(values) : values;
+                    if (action && (typeof action.v === 'string' || typeof action.p === 'string')) {
+                        return JSON.stringify(action.v ? { v: action.v } : { p: action.p });
+                    }
+                }
+            } catch (e) {
+                sendLog('WARN', 'reading the home bar tile failed: ' + (e && e.message || e));
+            }
+            return '';
+        }
+
+        // Proxy path: the page asks the service for it, so it is handed over
+        // first and the navigation waits (a second at most).
+        function handOverTileLaunch(then) {
+            var action = tileLaunchAction();
+            if (!action) return then();
+            var done = false;
+            var finish = function () { if (!done) { done = true; then(); } };
+            setTimeout(finish, 1000);
+            fetch('http://localhost:8099/tizentube/launchAction', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: action
+            }).then(finish, finish);
+        }
+
         function launchService() {
             sendLog('INFO', 'Launching StandaloneService via launchAppControl');
+            breadcrumb('launch-service');
             tizen.application.launchAppControl(
                 new tizen.ApplicationControl("http://tizen.org/appcontrol/operation/service"),
                 serviceId,
                 function () {
                     sendLog('INFO', 'launchAppControl success callback fired');
+                    breadcrumb('service-launched');
+                    reportServiceHealth();
                     waitForNetworkThen(useInjectorOrProxy);
                 },
                 function (e) {
@@ -337,6 +588,7 @@
                     // below which already retries automatically. User had
                     // to manually close/reopen the app to get past it.
                     // Retry the same way instead.
+                    breadcrumb('launch-failed', String(e && e.message || e));
                     sendLog('ERROR', 'launchAppControl failed, retrying in 1s: ' + e.message);
                     setTimeout(launchService, 1000);
                 }

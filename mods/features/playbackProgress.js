@@ -1,5 +1,6 @@
 import { configRead } from '../config.js';
-import { appendFileOnlyLog, detectCurrentPage } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
+import { detectCurrentPage } from '../utils/page.js';
 import { noteProgressChanged } from './watchProgressStore.js';
 
 /**
@@ -77,17 +78,27 @@ function watchVideoId() {
   }
 }
 
-function record(video, reason) {
-  if (!configRead('enableHideWatchedVideos')) return;
+/**
+ * The watch page's video id when `video` is that video's own <video> element
+ * (its duration matches the player response's lengthSeconds), else null.
+ * Unknown length means content and ad cannot be told apart, so it answers null
+ * rather than risk crediting an ad to the video. Also used by resumePosition.js.
+ */
+export function mainVideoId(video) {
   const videoId = watchVideoId();
-  if (!videoId) return;
-
+  if (!videoId) return null;
   const expected = _lengths.get(videoId);
   const duration = Number(video?.duration);
-  // Unknown length means content and ad cannot be told apart, so nothing is
-  // recorded rather than risk crediting an ad's end to the video.
-  if (!expected || !isFinite(duration) || duration <= 0) return;
-  if (Math.abs(duration - expected) > LENGTH_TOLERANCE_S) return;
+  if (!expected || !isFinite(duration) || duration <= 0) return null;
+  if (Math.abs(duration - expected) > LENGTH_TOLERANCE_S) return null;
+  return videoId;
+}
+
+function record(video, reason) {
+  if (!configRead('enableHideWatchedVideos')) return;
+  const videoId = mainVideoId(video);
+  if (!videoId) return;
+  const duration = Number(video.duration);
 
   let pct = reason === 'ended' ? 100 : Math.floor((Number(video.currentTime) / duration) * 100);
   if (!isFinite(pct)) return;

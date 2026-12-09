@@ -4,6 +4,7 @@
 # WHAT THIS WORKFLOW DOES
 # -----------------------
 # - Runs on every push to the `main` branch (build + verification + version bump)
+# - Does NOT run on pull requests: the job refuses to, so such runs did nothing
 # - Runs on push to main and manual dispatch (build + npm publish + cleanup)
 # - Builds:
 #     - dist/userScript.js  (browser userscript, bundled & minified)
@@ -115,10 +116,25 @@
 name: Build, publish and cleanup old npm versions
 
 on:
-  pull_request:
-    paths-ignore:
-      - 'dist/**'
-      - 'package.json'
+  # Deliberately not pull_request.
+  #
+  # This workflow has one job and it begins by refusing to run on a pull
+  # request, so every pull request produced a run whose only job was skipped
+  # immediately: a real run, listed in the Actions tab, queued against the
+  # concurrency group below, and unable to do anything. The group is shared
+  # with the publish runs and does not cancel in progress, so those empty runs
+  # also sat pending behind a publish that was still finishing.
+  #
+  # build-standalone-release.yaml and codeql.yml each reached the same
+  # conclusion already — the first by filtering its workflow_run to main, the
+  # second by taking the push side and saying why. This is the last of the
+  # three still doing it.
+  #
+  # Nothing is lost: nothing ran. Every change here arrives through a pull
+  # request that is fast-forwarded onto main, and the push to main builds,
+  # verifies and publishes it. A pull request that wants its own build check
+  # needs a workflow that actually builds something, which this one declines
+  # to do by design.
   push:
     branches:
       - main
@@ -130,6 +146,11 @@ on:
       - 'LICENSE'
       - 'AGENTS.md'
       - 'README.md'
+      # The mirror's own workflow lives here. GitHub never runs it, and it is
+      # not in the published package, so a change to it must not publish a new
+      # version — which is exactly what it did once: #827 touched nothing but
+      # .gitea/workflows/sync-from-github.yml and bumped 1.30.710 to 1.30.720.
+      - '.gitea/**'
       - 'package.json'
       - 'tizen.log'
       - 'dist/**'
@@ -146,9 +167,13 @@ concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
 
-# Allow this workflow to push back changes to the repo
+# contents: write to push the version bump back; id-token: write so npm can
+# mint a short-lived OIDC credential and publish as a trusted publisher
+# instead of using a long-lived token. Without id-token the publish falls
+# back to looking for a token and fails.
 permissions:
   contents: write
+  id-token: write
 
 env:
   PACKAGE_NAME: '@krx3d/tizentube2'
@@ -161,17 +186,23 @@ env:
   # refused request writes nothing, and if npm allows this again for
   # automation, removal resumes on the next run with no change here.
   # Set to 'false' only to stop attempting it altogether.
-  ALLOW_UNPUBLISH: 'true'
+  # 'false': npm refuses unpublish from this granular bypass-2FA token
+  # (see "Decide versions" below), so every attempt only produced a 403 and a
+  # warning. Old versions are deprecated instead; scripts/npm-cleanup removes
+  # them locally.
+  ALLOW_UNPUBLISH: 'false'
 
 jobs:
   build-publish-clean:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
-    # Prevent loop on bot commits and on our own "[skip ci]" commits
+    # Prevent loop on bot commits and on our own "[skip ci]" commits.
+    #
+    # The pull_request clause that used to lead this is gone with the trigger:
+    # it was the whole reason those runs existed and did nothing.
     if: >
-      github.event_name != 'pull_request' &&
-      (github.event_name != 'push' ||
-      (github.actor != 'github-actions[bot]' && !contains(github.event.head_commit.message, '[skip ci]')))
+      github.event_name != 'push' ||
+      (github.actor != 'github-actions[bot]' && !contains(github.event.head_commit.message, '[skip ci]'))
 
     steps:
       - name: Checkout
@@ -195,6 +226,12 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}
+          # Required for trusted publishing: this is what puts registry.npmjs.org
+          # into .npmrc so npm knows where to present its OIDC credential. It
+          # also writes an _authToken line that reads NODE_AUTH_TOKEN, which is
+          # deliberately unset for the publish (so OIDC is used) and set only on
+          # the cleanup steps further down, which still need a real token.
+          registry-url: 'https://registry.npmjs.org'
 
       # ----------------------------
       # Version bump (push to main only) - MUST happen BEFORE building dist
@@ -395,20 +432,24 @@ jobs:
       # --------------------
       # NPM AUTH
       # --------------------
-      - name: Configure npm auth
-        if: success()
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -z "${NPM_TOKEN:-}" ]; then
-            echo "::error::NPM_TOKEN secret is not set"
-            exit 1
-          fi
-          printf "//registry.npmjs.org/:_authToken=%s\n" "$NPM_TOKEN" > ~/.npmrc
-          printf "always-auth=true\n" >> ~/.npmrc
-          npm whoami
-          echo "✓ npm auth OK"
+      # No npm auth step before publishing any more.
+      #
+      # It wrote a token into ~/.npmrc and then ran `npm whoami` as a health
+      # check, and on 6 November that check is what failed the release: the
+      # token had expired and whoami returned 401 after dist/ and the version
+      # bump had already been committed to main. A long-lived publish token is
+      # also on npm's way out -- a granular token with "bypass 2FA" loses
+      # direct publish around January 2027.
+      #
+      # Trusted publishing replaces it. npm mints a short-lived credential from
+      # the OIDC token this job requests, so there is nothing to expire and
+      # nothing to rotate. whoami is not even a valid check for it -- npm's own
+      # documentation says so -- which is the other reason this step is gone.
+      #
+      # It still has to be configured once on npm, under
+      # Packages -> @krx3d/tizentube2 -> Settings -> Trusted publishing, naming
+      # this repository and this workflow file, with direct publish allowed.
+      # Staged publishing alone is not enough for `npm publish` below.
 
       # --------------------
       # PUBLISH
@@ -441,6 +482,23 @@ jobs:
             exit 1
           fi
           echo "dist/userScript.js carries ${VER}"
+
+      # Trusted publishing needs npm 11.5.1 or newer. node-version 24 resolves
+      # to whatever 24.x is current and its bundled npm has moved over time, so
+      # this checks rather than assumes: an npm without OIDC support does not
+      # explain itself, it just fails to authenticate.
+      - name: Ensure npm can use trusted publishing
+        if: success()
+        run: |
+          set -euo pipefail
+          need=11.5.1
+          have=$(npm --version)
+          echo "npm ${have} (trusted publishing needs ${need} or newer)"
+          if [ "$(printf '%s\n%s\n' "$need" "$have" | sort -V | head -1)" != "$need" ]; then
+            echo "Upgrading npm for OIDC support"
+            npm install -g npm@latest
+            echo "npm now $(npm --version)"
+          fi
 
       - name: Publish package to npm
         if: success()
@@ -507,7 +565,13 @@ jobs:
         run: |
           set -euo pipefail
           echo "Fetching the registry document for ${PKG} ..."
-          curl -fsSL "https://registry.npmjs.org/${PKG}" -o /tmp/packument.json
+          # ?write=true is served from the origin rather than the CDN in front
+          # of it. Without it this read can predate the publish that just
+          # happened: a run that had waited 76 seconds for its own version to
+          # become readable then read dist-tags here that still said the
+          # version before it, which is the value the keep-set is built from.
+          curl -fsSL -H 'Cache-Control: no-cache' \
+            "https://registry.npmjs.org/${PKG}?write=true" -o /tmp/packument.json
           node -e '
           const fs = require("fs");
           const doc = JSON.parse(fs.readFileSync("/tmp/packument.json","utf8"));
@@ -616,10 +680,43 @@ jobs:
       # To actually remove versions today, run
       # scripts/npm-cleanup/unpublish-old-versions.ps1 locally; it prompts for a
       # 2FA code, which is the only path npm still allows.
-      - name: Unpublish old versions (verified) and fallback to deprecate
+      # OIDC covers `npm publish` and nothing else, so the deprecating below
+      # still needs a real token -- and npm's package setting decides whether
+      # one is accepted at all. Under "Publishing access", the recommended
+      # "Require two-factor authentication and disallow bypass 2fa tokens"
+      # refuses every token, which leaves deprecation to be done by hand.
+      #
+      # So a missing or refused token is a warning and a skip, never a failed
+      # release: by this point the package is already published and live.
+      #
+      # whoami is the right check here, where authentication really is a token.
+      # It is not a check of trusted publishing, which is why the publish above
+      # no longer uses it.
+      - name: Check the npm token the cleanup needs
+        id: cleanup_auth
         if: steps.confirm_publish.outputs.confirmed == 'true'
         env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::NPM_TOKEN is not set, so old versions will not be deprecated. The publish itself used trusted publishing and is unaffected."
+            exit 0
+          fi
+          if npm whoami > /dev/null 2>&1; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            echo "Token accepted; cleanup can deprecate."
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::NPM_TOKEN was refused by the registry, so old versions will not be deprecated. The publish itself used trusted publishing and is unaffected. Either the token expired, or this package now disallows bypass-2fa tokens."
+          fi
+
+      - name: Unpublish old versions (verified) and fallback to deprecate
+        if: steps.confirm_publish.outputs.confirmed == 'true' && steps.cleanup_auth.outputs.ok == 'true'
+        env:
           PKG: ${{ env.PACKAGE_NAME }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
 
@@ -707,9 +804,10 @@ jobs:
       # DEPRECATE older (>72h)
       # --------------------
       - name: Deprecate older versions
-        if: steps.confirm_publish.outputs.confirmed == 'true'
+        if: steps.confirm_publish.outputs.confirmed == 'true' && steps.cleanup_auth.outputs.ok == 'true'
         env:
           PKG: ${{ env.PACKAGE_NAME }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           if [ ! -s /tmp/to_deprecate.txt ]; then
@@ -727,17 +825,24 @@ jobs:
       # --------------------
       # Final wait + verify final state
       # --------------------
-      - name: Wait before final verify
-        if: steps.confirm_publish.outputs.confirmed == 'true'
-        run: |
-          echo "Short wait to let registry propagate final state..."
-          sleep 8
-
       # The cleanup steps above rewrite the whole package document, so the last
       # thing this job does is check that the version it published is still the
       # one npm hands out. Without this the job reported success while `latest`
       # had silently fallen back a release, and the first sign of it was a TV
       # loading a userscript older than its own app.
+      #
+      # It has to be patient, which it was not. A run failed here reporting the
+      # version it had just published as gone, while npm was in fact serving it
+      # as latest the whole time. The registry had taken 76 seconds to make
+      # that publish readable — the confirm step above needed six attempts for
+      # it — and this read the document once, eight seconds after that, off a
+      # CDN replica still carrying the state from before. The guard was right
+      # to exist and wrong about this run.
+      #
+      # So: the same patience as the step that waits for the publish, reading
+      # from the origin rather than the cache in front of it, and failing only
+      # once the state has stayed wrong for long enough that propagation cannot
+      # be the explanation.
       - name: Verify final state
         if: steps.confirm_publish.outputs.confirmed == 'true'
         env:
@@ -748,23 +853,45 @@ jobs:
           npm view "${PKG}" versions --json
           echo ""
 
-          # Read through the registry rather than `npm view`, whose cache is
-          # what made the original breakage invisible here.
-          curl -fsSL "https://registry.npmjs.org/${PKG}" -o /tmp/packument_final.json
+          WANT=$(cat /tmp/current_version.txt)
+          for i in $(seq 1 20); do
+            # ?write=true bypasses the CDN; npm view is avoided entirely, since
+            # its own HTTP cache is what made the original breakage invisible.
+            if curl -fsSL -H 'Cache-Control: no-cache' \
+                 "https://registry.npmjs.org/${PKG}?write=true" -o /tmp/packument_final.json; then
+              VERDICT=$(node -e '
+              const fs = require("fs");
+              const doc = JSON.parse(fs.readFileSync("/tmp/packument_final.json","utf8"));
+              const want = fs.readFileSync("/tmp/current_version.txt","utf8").trim();
+              const latest = (doc["dist-tags"] || {}).latest;
+              const live = !!(doc.versions || {})[want];
+              const deprecated = live && !!doc.versions[want].deprecated;
+              if (deprecated) { console.log("deprecated"); }
+              else if (live && latest === want) { console.log("ok"); }
+              else { console.log("waiting " + (live ? "live" : "absent") + " latest=" + latest); }
+              ')
+              echo "attempt ${i}: ${VERDICT}"
+              case "$VERDICT" in
+                ok) echo "npm latest matches the version this run published."; exit 0 ;;
+                deprecated) echo "::error::${WANT} was published deprecated."; exit 1 ;;
+              esac
+            else
+              echo "attempt ${i}: the registry document could not be read"
+            fi
+            sleep 15
+          done
+
+          # Five minutes of the wrong answer is no longer propagation.
           node -e '
           const fs = require("fs");
           const doc = JSON.parse(fs.readFileSync("/tmp/packument_final.json","utf8"));
           const want = fs.readFileSync("/tmp/current_version.txt","utf8").trim();
           const latest = (doc["dist-tags"] || {}).latest;
           const live = !!(doc.versions || {})[want];
-          const deprecated = live && !!doc.versions[want].deprecated;
           console.log("published: " + want + ", latest tag: " + latest + ", still live: " + live);
-          let failed = false;
-          if (!live) { console.log("::error::" + want + " is no longer on npm. A cleanup write removed the version this run published."); failed = true; }
-          if (latest !== want) { console.log("::error::npm latest is " + latest + ", not " + want + ". The CDN will serve the wrong bundle to every TV."); failed = true; }
-          if (deprecated) { console.log("::error::" + want + " was published deprecated."); failed = true; }
-          if (failed) process.exit(1);
-          console.log("npm latest matches the version this run published.");
+          if (!live) console.log("::error::" + want + " is no longer on npm after five minutes. A cleanup write removed the version this run published.");
+          if (latest !== want) console.log("::error::npm latest is " + latest + ", not " + want + ", after five minutes. The CDN will serve the wrong bundle to every TV.");
+          process.exit(1);
           '
 
       # --------------------
@@ -833,10 +960,22 @@ jobs:
         # continue-on-error here, a benign throttle still failed the whole
         # job even though that fallback ran and succeeded.
         continue-on-error: true
-        uses: egad13/purge-jsdelivr-cache@v1
-        with:
-          url: ${{ steps.cdn_urls.outputs.urls }}
-          attempts: 3
+        # Was egad13/purge-jsdelivr-cache@v1, which targets Node 20 (deprecated
+        # on the runners). jsDelivr's purge API is one JSON POST, so it is done
+        # here directly: paths without the host, all in one request.
+        env:
+          CDN_URLS: ${{ steps.cdn_urls.outputs.urls }}
+        run: |
+          set -euo pipefail
+          BODY=$(node -e 'const u=(process.env.CDN_URLS||"").split(",").filter(Boolean).map(x=>x.replace(/^https:\/\/cdn\.jsdelivr\.net/,""));process.stdout.write(JSON.stringify({path:u}))')
+          echo "Purging $(echo "$BODY" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).path.length))') paths"
+          for attempt in 1 2 3; do
+            CODE=$(curl -s -o /tmp/purge.json -w '%{http_code}' -X POST https://purge.jsdelivr.net/ -H 'Content-Type: application/json' -d "$BODY" || true)
+            echo "attempt ${attempt}: HTTP ${CODE}"; head -c 600 /tmp/purge.json || true; echo
+            if [ "$CODE" -ge 200 ] && [ "$CODE" -lt 300 ]; then exit 0; fi
+            sleep 5
+          done
+          exit 1
 
       - name: Purge individual URLs (fallback if batch fails)
         if: steps.confirm_publish.outputs.confirmed == 'true' && failure()
@@ -883,6 +1022,145 @@ jobs:
           done
           
           echo "Individual purge attempts complete"
+
+      # The purge above is fire-and-forget: jsDelivr answers "pending" and that
+      # is the end of it. Nothing checked the result, and a capture showed what
+      # that costs — a publish whose bundle did not reach the TVs for hours,
+      # which read as the new feature being broken rather than as never having
+      # arrived.
+      #
+      # What is worth checking changed when injector.js started pinning. This
+      # step used to read the unversioned path and fail the build over it,
+      # because that was the URL the TV fetched. The injector now asks the npm
+      # registry for the version and fetches an immutable @version path, and
+      # falls back to the unversioned URL only if the registry cannot be
+      # reached. So the two are no longer equally serious:
+      #
+      #   @version path    what every TV actually loads. Immutable, so if it
+      #                    does not carry this version then the publish itself
+      #                    is broken, not a cache. Hard failure.
+      #
+      #   unversioned      the fallback, and jsDelivr caches its resolution of
+      #   alias            "latest" for twelve hours (s-maxage=43200). It lags a
+      #                    publish by design, and a purge issued before npm's
+      #                    latest has propagated makes it worse by re-caching
+      #                    the old answer. A warning: failing here blocks the
+      #                    .wgt release over something that reaches no TV.
+      #
+      # Either way the version string has to be inside the bundle itself — a
+      # 200 proves nothing when the stale object is also a 200. jsDelivr serves
+      # from many points of presence and this reads whichever answers here, so
+      # it cannot prove every edge is current.
+      - name: Verify the CDN serves this version
+        if: steps.confirm_publish.outputs.confirmed == 'true'
+        env:
+          PKG: ${{ env.PACKAGE_NAME }}
+        run: |
+          set -euo pipefail
+          VER=$(cat /tmp/current_version.txt)
+          PINNED="https://cdn.jsdelivr.net/npm/${PKG}@${VER}/dist/userScript.js"
+          ALIAS="https://cdn.jsdelivr.net/npm/${PKG}/dist/userScript.js"
+
+          # Two things this got wrong before, both of which turned a correct
+          # verdict into an unreadable one.
+          #
+          # -a, because the bundle is minified and counts as binary: without it
+          # grep writes "binary file matches" to stderr and no match to stdout,
+          # which is why a run that had correctly found the alias stale could
+          # only report "an unknown version".
+          #
+          # And the major from this version rather than any three numbers. A
+          # bundle carries its dependencies' versions too, so the generic
+          # pattern plus "sort | tail -1" reported the highest-sorting of those
+          # — measured: 8.8.278 for a bundle whose own version was 1.30.710.
+          # Anchored to the major there is exactly one match, which is the
+          # package's own. All of them are printed rather than the last, so a
+          # bundle that somehow carried two cannot be described as having one.
+          MAJOR="${VER%%.*}"
+          served_version() {
+            grep -aoE "${MAJOR}\.[0-9]+\.[0-9]+" "$1" | sort -u | tr '\n' ' ' || true
+          }
+
+          # The pinned path is retried, which the first version of this step
+          # did not do — and that cost a release. A publish of 1.30.740 failed
+          # here on a single curl: (22) 503. jsDelivr had to fetch a version
+          # seconds old from npm, its own metadata API was answering 502 for
+          # that version at the same time, and minutes later every URL was 200
+          # with the alias already on the new version. Nothing was wrong with
+          # the publish; one transient answer failed the build and took the
+          # .wgt release with it.
+          #
+          # A wrong version inside the file is still an immediate failure: an
+          # immutable path cannot go stale, so that one cannot be transient.
+          # Only "not there yet" is retried.
+          # Ten attempts over three and a half minutes was not enough. The
+          # release of 1.30.930 answered 404 or 502 on every one of them and
+          # then caught up on its own shortly after, so the run failed over
+          # jsDelivr's ingestion lag while the publish itself was fine.
+          #
+          # Twenty attempts over roughly ten minutes now, and then a warning
+          # rather than a failure. The reasoning for not failing: npm has
+          # already been confirmed earlier in this run by its own step, so a
+          # pinned path that will not serve says something about jsDelivr's
+          # queue and nothing about this repository. Failing here also takes
+          # the .wgt release down with it, and injector.js now falls back to
+          # the unversioned URL for exactly this window instead of injecting
+          # the error page it used to.
+          #
+          # A wrong version inside a 200 is still a hard failure. An immutable
+          # path cannot go stale, so that one is never a lag.
+          echo "== the path every TV loads: ${PINNED}"
+          PINNED_OK=
+          for i in $(seq 1 20); do
+            CODE=$(curl -s -o /tmp/cdn_pinned.js -w '%{http_code}' -H 'Cache-Control: no-cache' "$PINNED" || echo 000)
+            if [ "$CODE" = "200" ]; then
+              if grep -aq "$VER" /tmp/cdn_pinned.js; then
+                PINNED_OK=yes
+                echo "attempt ${i}: the pinned path serves ${VER} — which is what injector.js injects."
+                break
+              fi
+              echo "::error::${PINNED} returned 200 but the bundle in it says $(served_version /tmp/cdn_pinned.js), not ${VER}. An immutable path cannot go stale, so this is a broken publish rather than a cache."
+              exit 1
+            fi
+            echo "attempt ${i}: HTTP ${CODE} — jsDelivr has not pulled this version from npm yet"
+            sleep 30
+          done
+          if [ -z "$PINNED_OK" ]; then
+            echo "::warning::${PINNED} was still not readable after twenty attempts over ten minutes, last HTTP ${CODE}. npm has the version — the step before this confirmed it — so this is jsDelivr's ingestion queue rather than a bad publish, and it usually clears on its own within minutes. Until it does, injector.js falls back to the unversioned URL, which may be a release behind. Worth a look at https://www.jsdelivrstatus.com if it persists."
+          fi
+
+          # Then the alias, which is allowed to lag.
+          echo "== the fallback alias: ${ALIAS}"
+          for i in $(seq 1 6); do
+            if curl -fsSL -H 'Cache-Control: no-cache' "$ALIAS" -o /tmp/cdn_alias.js; then
+              if grep -aq "$VER" /tmp/cdn_alias.js; then
+                echo "attempt ${i}: the alias serves ${VER} too, so there is nothing left to wait for."
+                exit 0
+              fi
+              echo "attempt ${i}: the alias still serves $(served_version /tmp/cdn_alias.js)"
+            else
+              echo "attempt ${i}: the alias could not be read"
+            fi
+
+            # Ask again rather than only waiting, and this time watch the
+            # request: the purge API is asynchronous and answers "pending", so
+            # the previous blind sleep could not tell a finished purge from a
+            # queued one.
+            PURGE=$(curl -s -X POST -H 'Content-Type: application/json' \
+              --data "{\"path\":[\"/npm/${PKG}/dist/userScript.js\",\"/npm/${PKG}/dist/service.js\",\"/npm/${PKG}@latest/dist/userScript.js\",\"/npm/${PKG}@latest/dist/service.js\"]}" \
+              https://purge.jsdelivr.net/ || true)
+            PURGE_ID=$(printf '%s' "$PURGE" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+            echo "  purge requested: ${PURGE_ID:-no id returned}"
+            for _ in $(seq 1 5); do
+              sleep 6
+              [ -n "$PURGE_ID" ] || break
+              STATUS=$(curl -s "https://purge.jsdelivr.net/status/${PURGE_ID}" | sed -n 's/.*"status"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+              echo "  purge ${PURGE_ID}: ${STATUS:-unknown}"
+              [ "$STATUS" = "pending" ] || break
+            done
+          done
+
+          echo "::warning::${ALIAS} is still serving $(served_version /tmp/cdn_alias.js) rather than ${VER}. That is the fallback path only: injector.js pins to ${PINNED}, verified above, and uses the alias just when the npm registry is unreachable. jsDelivr caches its idea of \"latest\" for up to twelve hours and this clears on its own; purge by hand at https://www.jsdelivr.com/tools/purge to hurry it."
 
       - name: Cache purge complete
         if: steps.confirm_publish.outputs.confirmed == 'true'

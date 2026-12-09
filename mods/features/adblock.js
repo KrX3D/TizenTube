@@ -2,25 +2,27 @@ import { configRead } from '../config.js';
 import Chapters from '../ui/chapters.js';
 import resolveCommand from '../resolveCommand.js';
 import { timelyAction, MenuServiceItemRenderer, ShelfRenderer, TileRenderer, ButtonRenderer } from '../ui/ytUI.js';
-import { longPressData, tagMenuItem, applyMenuPreferences } from '../ui/longPressMenu.js';
+import { longPressData, browseTileLongPressData, tagMenuItem, applyMenuPreferences } from '../ui/longPressMenu.js';
 import { filterPlayerButtonsInResponse } from './playerButtonHider.js';
+import { noteParseCost, noteParseShape, timeFilter, playbackDiagnosticsEnabled } from './playbackHealth.js';
+import { stopAtPlaylistEnd } from './playlistEndStopper.js';
+import { stopForcedSubtitles } from './forcedSubtitleStopper.js';
 import { PatchSettings } from '../ui/customYTSettings.js';
 import { notePlaylistPage } from './playlistOwnership.js';
 import { t } from 'i18next';
 import './logServer.js';
-import { scheduleCollectAfterNativeSettles, getCachedFullPlaylist, consumeCachedFullPlaylist, noteInitialPlaylistContents, noteContinuationBatch } from './playlistBatchCollect.js';
+import { scheduleCollectAfterNativeSettles, getCachedFullPlaylist, consumeCachedFullPlaylist, noteInitialPlaylistContents, noteContinuationBatch, batchCollectActive, requestNextPlaylistPage } from './playlistBatchCollect.js';
+import { readBranding, writeBranding, brandingCacheSize } from './deArrowCache.js';
+import { appendFileOnlyLog } from '../utils/log.js';
+import { detectPageFromResponse, detectCurrentPage } from '../utils/page.js';
+import { getItemVideoId } from '../utils/tileItem.js';
 import {
-  appendFileOnlyLog,
-  detectAndStorePage,
-  detectPageFromResponse,
-  detectCurrentPage,
   hideVideo,
   processTileArraysDeep,
   consolidateShelves,
   clearCarryover,
   normalizeHorizontalListRenderer,
   normalizeGridRenderer,
-  getItemVideoId,
   collectWatchProgressEntries,
   updateProgressCache,
   updateHelperHideStyle,
@@ -34,18 +36,21 @@ import {
 import { applyLibraryTabHiding, applyLibraryShelfSpacing } from './libraryTabHider.js';
 import { filterHiddenSpecialPlaylistTiles, filterHiddenSpecialPlaylistShelves } from './specialPlaylistHider.js';
 import { filterBadgedVideos } from './badgedVideoHider.js';
-import { hideViewCountsAndBadges } from './viewCountHider.js';
+import { hideViewCountsAndBadges, stripCountsFromItems } from './viewCountHider.js';
+import { addDislikes } from './returnYoutubeDislike.js';
 import { filterByKeyword } from './keywordHider.js';
 import { filterHiddenChannels } from './channelHider.js';
 import { filterChannelShelves } from './channelShelfHider.js';
 import { filterMusicShelves } from './musicShelfHider.js';
 import { filterSurveyShelves } from './surveyHider.js';
+import { filterPremiumShelves } from './premiumShelfHider.js';
+import { logPageAlerts } from './pageAlertLog.js';
 import { hideRelatedVideos } from './relatedVideosHider.js';
 import { dedupeShelves } from './duplicateVideoHider.js';
 import { noteVideoLength } from './playbackProgress.js';
 import { filterAggregateShelves } from './aggregateShelfHider.js';
-import { logSubscriptionsShelfShape } from './subscriptionsShelfDiag.js';
 import { addChannelSidebarButton } from './sidebarChannelButton.js';
+import { noteResponsePage } from './missedFirstResponse.js';
 import {
   isLockupVideo,
   lockupVideoId,
@@ -57,7 +62,7 @@ import {
   lockupSubtitle,
   lockupLongPressMenuItems,
   setLockupLongPress,
-} from './lockupViewModel.js';
+} from '../utils/lockupViewModel.js';
 
 // ===== Local utilities =====
 
@@ -125,8 +130,64 @@ function storePlaylistContinuationToken(continuations, label = '') {
 function _verifyAutoLoadEffect(reason, attempt, method, beforeCount) {
   setTimeout(() => {
     const afterCount = Array.isArray(window.__ttCurrentPlaylistItems) ? window.__ttCurrentPlaylistItems.length : null;
-    appendFileOnlyLog('playlist.auto_load.verify', { reason, attempt, method, beforeCount, afterCount, worked: afterCount !== null && afterCount > beforeCount });
+    const worked = afterCount !== null && afterCount > beforeCount;
+    appendFileOnlyLog('playlist.auto_load.verify', { reason, attempt, method, beforeCount, afterCount, worked });
+    // Backup for the console check in resolveCommandIsUnhandled(): if the
+    // client logs through a console reference captured before our wrap, that
+    // check sees nothing, but a continuationCommand that loaded nothing is
+    // still a failure. worked:false is the trustworthy direction (see above).
+    if (method === 'resolveCommand' && !worked) markContinuationCommandUnsupported('verify_no_effect');
   }, 1200);
+}
+
+// The TV client has no handler for continuationCommand: resolveCommand logs
+// "Unhandled command." and returns, without throwing, so the old code counted
+// it as a success and never reached its fallbacks. Once it has failed, skip it
+// for the rest of the session (page lifetime, not stored) — a later app
+// version may handle it, and a restart retries it once.
+function markContinuationCommandUnsupported(why) {
+  if (window.__ttContinuationCommandUnsupported) return;
+  window.__ttContinuationCommandUnsupported = true;
+  appendFileOnlyLog('playlist.auto_load.resolveCommand_unsupported', { why });
+}
+
+function _isUnhandledCommandArg(a) {
+  try {
+    if (typeof a === 'string') return a.indexOf('Unhandled command') !== -1;
+    if (a && typeof a.message === 'string') return a.message.indexOf('Unhandled command') !== -1;
+  } catch (_) {}
+  return false;
+}
+
+// Runs resolveCommand(cmd) and reports whether the client logged
+// "Unhandled command." while doing so. The console methods are swapped only
+// for this synchronous call and put back afterwards (only if nothing else
+// replaced them meanwhile); every call still reaches the original method, so
+// visualConsole.js and the real console see the same output as before.
+function resolveCommandIsUnhandled(cmd) {
+  const names = ['log', 'info', 'warn', 'error', 'debug'];
+  const saved = {};
+  let unhandled = false;
+  for (const n of names) {
+    const orig = console[n];
+    if (typeof orig !== 'function') continue;
+    const wrapper = function () {
+      for (let i = 0; i < arguments.length; i++) {
+        if (_isUnhandledCommandArg(arguments[i])) { unhandled = true; break; }
+      }
+      return orig.apply(this, arguments);
+    };
+    saved[n] = { orig, wrapper };
+    console[n] = wrapper;
+  }
+  try {
+    resolveCommand(cmd);
+  } finally {
+    for (const n of Object.keys(saved)) {
+      if (console[n] === saved[n].wrapper) console[n] = saved[n].orig;
+    }
+  }
+  return unhandled;
 }
 
 function attemptPlaylistAutoLoad(reason = 'playlist.auto_load', attempt = 0) {
@@ -134,33 +195,58 @@ function attemptPlaylistAutoLoad(reason = 'playlist.auto_load', attempt = 0) {
 
   const beforeCount = Array.isArray(window.__ttCurrentPlaylistItems) ? window.__ttCurrentPlaylistItems.length : 0;
 
-  // Primary: use YouTube TV's own resolveCommand with the stored continuation token.
-  // This is the most reliable trigger since it goes through the same code path as
-  // the TV's internal "load more" mechanism.
+  // 1. YouTube TV's own resolveCommand with the stored continuation token —
+  //    skipped once it has failed this session (see markContinuationCommandUnsupported).
   const token = window.__ttPlaylistContinuationToken;
-  if (token) {
+  if (!token) {
+    appendFileOnlyLog('playlist.auto_load.no_token', { reason, attempt });
+  } else if (window.__ttContinuationCommandUnsupported) {
+    if (attempt === 0) appendFileOnlyLog('playlist.auto_load.resolveCommand_skipped', { reason });
+  } else {
     try {
-      resolveCommand({
+      const unhandled = resolveCommandIsUnhandled({
         clickTrackingParams: '',
         continuationCommand: {
           token,
           request: 'CONTINUATION_REQUEST_TYPE_BROWSE',
         },
       });
-      appendFileOnlyLog('playlist.auto_load.trigger', { reason, attempt, method: 'resolveCommand', tokenLen: token.length });
-      _verifyAutoLoadEffect(reason, attempt, 'resolveCommand', beforeCount);
-      return;
+      if (unhandled) {
+        markContinuationCommandUnsupported('unhandled_command');
+      } else {
+        appendFileOnlyLog('playlist.auto_load.trigger', { reason, attempt, method: 'resolveCommand', tokenLen: token.length });
+        _verifyAutoLoadEffect(reason, attempt, 'resolveCommand', beforeCount);
+        return;
+      }
     } catch (err) {
-      // Previously silent — every on-device attempt logged method:"yt-continuation"
-      // with no way to tell whether that's because this threw or because token
-      // was falsy. Now it's visible either way.
       appendFileOnlyLog('playlist.auto_load.resolveCommand_error', { reason, attempt, tokenLen: token.length, err: String(err?.message || err) });
+      markContinuationCommandUnsupported('threw');
     }
-  } else {
-    appendFileOnlyLog('playlist.auto_load.no_token', { reason, attempt });
   }
 
-  // Fallback 1: activate the <yt-continuation> sentinel element directly.
+  // 2. Request the next page from YouTube ourselves with the token. The
+  //    result reaches the screen through playlistBatchCollect.js (full-list
+  //    reload, or injection into the next native continuation), so there is
+  //    no 1.2s verify here — the collector logs its own outcome.
+  let direct;
+  try {
+    direct = requestNextPlaylistPage(token, reason);
+  } catch (err) {
+    direct = 'error';
+    appendFileOnlyLog('playlist.auto_load.direct_fetch_error', { reason, attempt, err: String(err?.message || err) });
+  }
+  if (direct === 'started' || direct === 'running' || direct === 'settle_pending' || direct === 'complete') {
+    // Clicking the sentinel now would drive YouTube's own continuations in
+    // parallel with the fetch run, and every keep-one batch it produces leaves
+    // a helper tile stranded (see isBatchCollectHandlingPlaylist).
+    appendFileOnlyLog('playlist.auto_load.trigger', { reason, attempt, method: 'direct_fetch', state: direct });
+    return;
+  }
+  // 'prefetch_ready' falls through on purpose: that data needs a native
+  // continuation to carry it, which is what the sentinel asks for.
+  if (attempt === 0) appendFileOnlyLog('playlist.auto_load.direct_fetch_unavailable', { reason, state: direct });
+
+  // 3. Activate the <yt-continuation> sentinel element directly.
   // YouTube TV uses this element to detect when the user has scrolled to the bottom;
   // clicking/activating it triggers the same continuation fetch as reaching the end.
   try {
@@ -535,7 +621,7 @@ function clearKeepOneMarkers(items, label = 'continuation') {
 // removed when the merged batch lands.
 function isBatchCollectHandlingPlaylist() {
   try {
-    if (!configRead('enablePlaylistBatchCollect')) return false;
+    if (!batchCollectActive()) return false;
     return !!(window.__ttPrefetchStarted || window.__ttPrefetchedBatch);
   } catch (_) { return false; }
 }
@@ -559,6 +645,7 @@ function filterContinuationItems(items, pageName, hasContinuation = false, label
   let filteredItems = hideVideo(items, pageName);
   filteredItems = filterShortsFromItems(filteredItems, pageName);
   filteredItems = filterBadgedVideos(filteredItems, pageName);
+  stripCountsFromItems(filteredItems, pageName);
   filteredItems = filterByKeyword(filteredItems, pageName);
   filteredItems = filterHiddenChannels(filteredItems, pageName);
   // Every all-watched batch keeps its OWN helper. Do not try to reuse a single
@@ -675,13 +762,13 @@ function processResponsePayload(payload, detectedPage) {
   if (payload?.contents?.sectionListRenderer?.contents) {
     const slr = payload.contents.sectionListRenderer;
     processShelves(slr.contents, true, detectedPage);
-    consolidateShelves(slr.contents, 'arrayPayload.sectionList', detectedPage, !!slr.continuations, filterShortsFromItems);
+    timeFilter('shelves', () => consolidateShelves(slr.contents, 'arrayPayload.sectionList', detectedPage, !!slr.continuations, filterShortsFromItems));
   }
   addChannelSidebarButton(payload);
   if (payload?.contents?.tvBrowseRenderer?.content?.tvSurfaceContentRenderer?.content?.sectionListRenderer?.contents) {
     const tvBrowseSlr = payload.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.sectionListRenderer;
     processShelves(tvBrowseSlr.contents, true, detectedPage);
-    consolidateShelves(tvBrowseSlr.contents, 'arrayPayload.tvBrowse.sectionList', detectedPage, !!tvBrowseSlr.continuations, filterShortsFromItems);
+    timeFilter('shelves', () => consolidateShelves(tvBrowseSlr.contents, 'arrayPayload.tvBrowse.sectionList', detectedPage, !!tvBrowseSlr.continuations, filterShortsFromItems));
   }
   if (payload?.contents?.tvBrowseRenderer?.content?.tvSurfaceContentRenderer?.content?.gridRenderer?.items) {
     const grid = payload.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.gridRenderer;
@@ -692,6 +779,7 @@ function processResponsePayload(payload, detectedPage) {
     // array-root path, so only hideVideo ran and everything else was skipped.
     grid.items = filterShortsFromItems(grid.items, detectedPage);
     grid.items = filterBadgedVideos(grid.items, detectedPage);
+    stripCountsFromItems(grid.items, detectedPage);
     grid.items = filterByKeyword(grid.items, detectedPage);
     grid.items = filterHiddenChannels(grid.items, detectedPage);
     if (detectedPage === 'playlists') grid.items = filterHiddenSpecialPlaylistTiles(grid.items);
@@ -730,13 +818,13 @@ function processResponsePayload(payload, detectedPage) {
   if (payload?.continuationContents?.sectionListContinuation?.contents) {
     const slc = payload.continuationContents.sectionListContinuation;
     processShelves(slc.contents, true, detectedPage);
-    consolidateShelves(slc.contents, 'arrayPayload.continuation.sectionList', detectedPage, !!slc.continuations, filterShortsFromItems);
+    timeFilter('shelves', () => consolidateShelves(slc.contents, 'arrayPayload.continuation.sectionList', detectedPage, !!slc.continuations, filterShortsFromItems));
   }
   if (payload?.continuationContents?.tvSurfaceContentContinuation?.content?.sectionListRenderer?.contents) {
     const tvSlc = payload.continuationContents.tvSurfaceContentContinuation.content.sectionListRenderer;
     clearCarryover();
     processShelves(tvSlc.contents, true, detectedPage);
-    consolidateShelves(tvSlc.contents, 'arrayPayload.continuation.tvSurface.sectionList', detectedPage, !!tvSlc.continuations, filterShortsFromItems);
+    timeFilter('shelves', () => consolidateShelves(tvSlc.contents, 'arrayPayload.continuation.tvSurface.sectionList', detectedPage, !!tvSlc.continuations, filterShortsFromItems));
   }
   if (payload?.continuationContents?.horizontalListContinuation?.items) {
     const continuation = payload.continuationContents.horizontalListContinuation;
@@ -766,6 +854,10 @@ function processResponsePayload(payload, detectedPage) {
         hasMore: !!plc.continuations,
       });
     }
+    // The object-root handler stores the token too. Without this a batch that
+    // only came through here left auto-load holding an older token, so it
+    // re-requested a page YouTube had already delivered.
+    storePlaylistContinuationToken(plc.continuations, 'arrayPayload.plc');
     // Same accumulator hook as the object-root handler above. Confirmed
     // necessary on-device: three continuations arrived through that path, all
     // with hasContinuation:true, and the FINAL batch (8 of 68 items, the one
@@ -813,6 +905,10 @@ function _deArrowEnqueue(taskFn) { _deArrowQueue.push(taskFn); _deArrowRunNext()
 
 // ===== JSON.parse Patch =====
 
+// How many mutation payloads one response gets deep-scanned for progress. See
+// the loop that uses it for why there is a limit at all.
+const MAX_DEEP_SCANNED_MUTATIONS = 200;
+
 const origParse = JSON.parse;
 // JSON.parse is patched globally, so this line runs on every JSON.parse
 // call anywhere on the page — not just on navigation. YouTube TV's own
@@ -834,14 +930,74 @@ let _lastLoggedParseKey = null;
 // that; nested calls now just return the parsed result untouched.
 let _parseDepth = 0;
 let _lastLoggedHomeKeySet = null;
+// Reported once per distinct shape: the guide arrives on every navigation.
+let _lastLoggedGuideShape = null;
+
+/**
+ * The key names of a renderer tree, and nothing else.
+ *
+ * Used for the parts of the guide outside items[] — topbar and footer — where
+ * the account row turned out to live. Those carry the account holder's name
+ * and avatar URL, so this records structure only: an object becomes its key
+ * names, an array its length, and every leaf its type. Deliberately not the
+ * values, at any depth.
+ */
+function shapeKeys(node, depth) {
+  if (node === null || node === undefined) return null;
+  if (typeof node !== 'object') return typeof node;
+  if (depth > 4) return '…';
+  if (Array.isArray(node)) {
+    // One entry's shape stands for the array: a topbar's buttons are alike,
+    // and twelve copies of the same shape say nothing twelve times.
+    return node.length ? ['[' + node.length + ']', shapeKeys(node[0], depth + 1)] : [];
+  }
+  const out = {};
+  const names = Object.keys(node).sort();
+  for (let i = 0; i < names.length && i < 14; i++) {
+    out[names[i]] = shapeKeys(node[names[i]], depth + 1);
+  }
+  return out;
+}
 let _lastLoggedNonTileKeySet = null;
 let _lastLoggedNonShelfKeySet = null;
 JSON.parse = function () {
+  // Before the native parse, not after. The clock used to start on the line
+  // below, so every number this file has ever reported excluded JSON.parse
+  // itself — which made "a parse took four seconds" ambiguous between our work
+  // and the platform's, and sent two investigations after the wrong thing. One
+  // Date.now() on the hot path is worth not repeating that.
+  const _enteredAt = Date.now();
   const r = origParse.apply(this, arguments);
   _parseDepth++;
   if (_parseDepth > 1) { _parseDepth--; return r; }
+  // Reported: a lot of buffering, and nothing in the log about it. Everything
+  // below runs on the same thread as the player, so how long it takes is worth
+  // knowing when a stall is being explained. Only measured while the playback
+  // diagnostic is on, and playbackHealth.js reports it next to each stall.
+  const _startedAt = playbackDiagnosticsEnabled() ? Date.now() : 0;
+  // Checkpoints across the regions no timeFilter covers.
+  //
+  // The reason this exists: a capture with nativeMs in it put 95% of the
+  // measured time in neither JSON.parse nor any timed filter. Trivial
+  // responses cost real money — {"responseContext"} 207ms, a three-element
+  // array 256ms, {"responseContext","actionStatePair"} 502ms — with nativeMs
+  // at 0 and every filter in single digits. A cost that does not scale with
+  // the data is not in the walkers, and three guesses at what it is instead
+  // have all been wrong. So the remainder gets measured rather than reasoned
+  // about.
+  //
+  // Checkpoints and not more timeFilter calls because the regions contain
+  // their own returns — the watch path has one — and wrapping them in
+  // closures would change what those returns return.
+  const _marks = _startedAt ? {} : null;
+  let _markAt = _startedAt;
+  const mark = _startedAt
+    ? (name) => { const now = Date.now(); _marks[name] = (_marks[name] || 0) + (now - _markAt); _markAt = now; }
+    : () => { };
   try {
-    const detectedPage = detectPageFromResponse(r) || detectCurrentPage();
+    const responsePage = detectPageFromResponse(r);
+    noteResponsePage(responsePage);
+    const detectedPage = responsePage || detectCurrentPage();
     window.__ttLastDetectedPage = detectedPage;
     window.__ttParseSeq = Number(window.__ttParseSeq || 0) + 1;
     const hash = location.hash || '';
@@ -859,12 +1015,68 @@ JSON.parse = function () {
     // distinct key set so it only logs once per response shape, not once
     // per parse — the actual field carrying this ad is still unknown, so
     // logging broadly here beats guessing a specific path blind.
+    mark('detectMs');
     if (detectedPage === 'home' && !Array.isArray(r) && r && typeof r === 'object') {
       const keySet = Object.keys(r).sort().join(',');
       if (keySet !== _lastLoggedHomeKeySet) {
         _lastLoggedHomeKeySet = keySet;
         appendFileOnlyLog('home.responseShape', { keys: Object.keys(r) });
       }
+    }
+
+    // The sidebar's own response, every section of it.
+    //
+    // Asked for: hide the profile entry above Home that shows one letter of
+    // the account name. The first attempt logged this from the sidebar
+    // settings screen, which only runs when that screen is opened — so a
+    // capture of someone opening pages, which is exactly what was asked for
+    // and done, contained nothing at all. This sits in the parse hook every
+    // response passes through instead.
+    //
+    // Not in customGuideAction.js, which is where the guide is handled: that
+    // file wraps JSON.parse early and keeps its imports deliberately few, and
+    // pulling the logger in there could change when it loads.
+    //
+    // Renderer names only, never titles: the entry being looked for carries
+    // the account holder's own name.
+    if (r && !Array.isArray(r) && Array.isArray(r.items) && r.items[0]?.guideSectionRenderer) {
+      try {
+        const sections = r.items.map((section) => {
+          const inner = section?.guideSectionRenderer;
+          const items = (inner?.originalItems || inner?.items || []);
+          return {
+            section: Object.keys(section || {})[0] || '?',
+            count: items.length,
+            items: items.slice(0, 14).map((item) => Object.keys(item || {})[0] || '?'),
+          };
+        });
+        const signature = JSON.stringify(sections) + '|' + Object.keys(r).sort().join(',');
+        if (signature !== _lastLoggedGuideShape) {
+          _lastLoggedGuideShape = signature;
+          appendFileOnlyLog('sidebar.guideShape', {
+            sections,
+            // Anything outside items[] — where a header or an account row
+            // would sit, and the reason a loop over items[] found nothing.
+            guideKeys: Object.keys(r),
+            // And what is in them. The first capture answered the question it
+            // was asked and raised the next one: one section, twelve entries,
+            // every one a guideEntryRenderer and so already hideable — and
+            // guideKeys holding topbar, footer and startupBehaviours. The
+            // account row is in one of those, not in items[], which is why
+            // nothing that walks items[] can reach it.
+            topbar: shapeKeys(r.topbar, 0),
+            footer: shapeKeys(r.footer, 0),
+            // startupBehaviours as well, and not only to find the account
+            // row. The other open question is why powering the TV off during
+            // a video asks for the profile on the way back in while powering
+            // it off on a page does not — and a key called startupBehaviours,
+            // arriving in the same response as the account row, is the best
+            // candidate for naming it that has turned up. Two questions, one
+            // capture.
+            startupBehaviours: shapeKeys(r.startupBehaviours, 0),
+          });
+        }
+      } catch (_) { }
     }
 
     if (Array.isArray(r)) {
@@ -893,19 +1105,57 @@ JSON.parse = function () {
       applyLibraryShelfSpacing();
     }
 
-    noteVideoLength(r);
-    updateProgressCache(r);
+    mark('diagMs');
+    timeFilter('videoLength', () => noteVideoLength(r));
+    timeFilter('progressCache', () => updateProgressCache(r));
+    // This is the one piece of per-response work that was never attributed,
+    // and it is the most expensive shape of work in the file: a recursive walk
+    // to depth ten of every mutation payload, with a fresh output array and a
+    // fresh WeakSet allocated per mutation, on top of the pass
+    // updateProgressCache has already made over the same mutations.
+    //
+    // Why it matters, from a capture where the player froze: one parse cost
+    // 4343ms of 4373ms total, and another 3930ms, with no filter attribution
+    // on either — and the slow ones were on home and library, never on watch,
+    // which is exactly the condition below. Everything else here is inside a
+    // timeFilter and so was ruled out by its own numbers; this was invisible.
+    //
+    // Three changes, no behaviour lost:
+    //   timeFilter    it can never be invisible again
+    //   shared seen   one WeakSet for the whole batch instead of one per
+    //                 mutation. Mutations in a batch share sub-objects, so
+    //                 this also stops re-walking the same nodes; skipping a
+    //                 repeat is harmless when the only thing collected is
+    //                 {id, percent} and an id is written once.
+    //   a cap         a batch far larger than this is where the cost lives,
+    //                 and the marginal value of the two-hundredth mutation is
+    //                 nil. Logged when it bites, so the number can be judged
+    //                 from a capture rather than guessed at twice.
     if (detectedPage !== 'watch' && r?.frameworkUpdates?.entityBatchUpdate?.mutations) {
-      if (!window._ttVideoProgressCache) window._ttVideoProgressCache = {};
-      for (const mutation of r.frameworkUpdates.entityBatchUpdate.mutations) {
-        try {
-          for (const entry of collectWatchProgressEntries(mutation?.payload || {})) {
-            if (window._ttVideoProgressCache[entry.id] === undefined) window._ttVideoProgressCache[entry.id] = Number(entry.percent);
-          }
-        } catch (_) { }
-      }
+      timeFilter('progressDeep', () => {
+        if (!window._ttVideoProgressCache) window._ttVideoProgressCache = {};
+        const mutations = r.frameworkUpdates.entityBatchUpdate.mutations;
+        const seen = new WeakSet();
+        const limit = Math.min(mutations.length, MAX_DEEP_SCANNED_MUTATIONS);
+        for (let i = 0; i < limit; i++) {
+          try {
+            const entries = collectWatchProgressEntries(mutations[i]?.payload || {}, [], 0, seen);
+            for (const entry of entries) {
+              if (window._ttVideoProgressCache[entry.id] === undefined) window._ttVideoProgressCache[entry.id] = Number(entry.percent);
+            }
+          } catch (_) { }
+        }
+        if (mutations.length > limit) {
+          // player., not progressDeep.: an unlisted prefix lands in 'other',
+          // and this is read beside the stalls. parse.slow was renamed for the
+          // same reason after it was filtered out by the very narrowing done
+          // to watch playback.
+          appendFileOnlyLog('player.progressDeepCapped', { page: detectedPage, mutations: mutations.length, scanned: limit });
+        }
+      });
     }
 
+    mark('earlyMs');
     // =========================================================
     // === WATCH PAGE FAST PATH                               ===
     // =========================================================
@@ -952,8 +1202,11 @@ JSON.parse = function () {
       } else if (r?.playerOverlays?.playerOverlayRenderer) {
         r.playerOverlays.playerOverlayRenderer.timelyActionRenderers = [];
       }
-      filterPlayerButtonsInResponse(r);
-      hideViewCountsAndBadges(r);
+      timeFilter('playerButtons', () => filterPlayerButtonsInResponse(r));
+      timeFilter('playlistEnd', () => stopAtPlaylistEnd(r));
+      stopForcedSubtitles(r);
+      timeFilter('viewCounts', () => hideViewCountsAndBadges(r));
+      timeFilter('dislikes', () => addDislikes(r));
       if (r?.transportControls?.transportControlsRenderer?.promotedActions && configRead('enableSponsorBlockHighlight')) {
         try {
           if (window?.sponsorblock?.segments) {
@@ -971,7 +1224,7 @@ JSON.parse = function () {
           const watchNextSlr = r.contents.singleColumnWatchNextResults.pivot.sectionListRenderer;
           if (!signinReminderEnabled) watchNextSlr.contents = watchNextSlr.contents.filter(elm => !elm.alertWithActionsRenderer);
           processShelves(watchNextSlr.contents, false, detectedPage);
-          consolidateShelves(watchNextSlr.contents, 'watchNext', detectedPage, !!watchNextSlr.continuations, filterShortsFromItems);
+          timeFilter('shelves', () => consolidateShelves(watchNextSlr.contents, 'watchNext', detectedPage, !!watchNextSlr.continuations, filterShortsFromItems));
           if (window.queuedVideos.videos.length > 0) {
             const queuedVideosClone = window.queuedVideos.videos.slice();
             queuedVideosClone.unshift(TileRenderer('Clear Queue', { customAction: { action: 'CLEAR_QUEUE' } }));
@@ -982,7 +1235,7 @@ JSON.parse = function () {
       if (r?.continuationContents?.sectionListContinuation?.contents) {
         const wNextSlc = r.continuationContents.sectionListContinuation;
         processShelves(wNextSlc.contents, false, detectedPage);
-        consolidateShelves(wNextSlc.contents, 'watchNext.continuation.sectionList', detectedPage, !!wNextSlc.continuations, filterShortsFromItems);
+        timeFilter('shelves', () => consolidateShelves(wNextSlc.contents, 'watchNext.continuation.sectionList', detectedPage, !!wNextSlc.continuations, filterShortsFromItems));
       }
       if (r?.continuationContents?.horizontalListContinuation?.items) {
         const continuation = r.continuationContents.horizontalListContinuation;
@@ -993,8 +1246,9 @@ JSON.parse = function () {
       if (r?.continuationContents?.pivotContinuation?.contents) {
         const wNextPivot = r.continuationContents.pivotContinuation;
         processShelves(wNextPivot.contents, false, detectedPage);
-        consolidateShelves(wNextPivot.contents, 'watchNext.continuation.pivot', detectedPage, !!wNextPivot.continuations, filterShortsFromItems);
+        timeFilter('shelves', () => consolidateShelves(wNextPivot.contents, 'watchNext.continuation.pivot', detectedPage, !!wNextPivot.continuations, filterShortsFromItems));
       }
+      mark('watchMs');
       return r;
     }
     // =========================================================
@@ -1025,7 +1279,7 @@ JSON.parse = function () {
         }
       }
       processShelves(tvBrowseMainSlr.contents, true, detectedPage);
-      consolidateShelves(tvBrowseMainSlr.contents, 'tvBrowse.sectionList', detectedPage, !!tvBrowseMainSlr.continuations, filterShortsFromItems);
+      timeFilter('shelves', () => consolidateShelves(tvBrowseMainSlr.contents, 'tvBrowse.sectionList', detectedPage, !!tvBrowseMainSlr.continuations, filterShortsFromItems));
     }
 
     if (r.endscreen && configRead('enableHideEndScreenCards')) r.endscreen = null;
@@ -1035,7 +1289,7 @@ JSON.parse = function () {
 
     if (r?.contents?.sectionListRenderer?.contents) {
       processShelves(r.contents.sectionListRenderer.contents, true, detectedPage);
-      consolidateShelves(r.contents.sectionListRenderer.contents, 'sectionList', detectedPage, !!r.contents.sectionListRenderer.continuations, filterShortsFromItems);
+      timeFilter('shelves', () => consolidateShelves(r.contents.sectionListRenderer.contents, 'sectionList', detectedPage, !!r.contents.sectionListRenderer.continuations, filterShortsFromItems));
     }
 
     if (r?.contents?.tvBrowseRenderer?.content?.tvSurfaceContentRenderer?.content?.gridRenderer?.items) {
@@ -1043,6 +1297,7 @@ JSON.parse = function () {
       let gridItems = hideVideo(grid.items, detectedPage);
       gridItems = filterShortsFromItems(gridItems, detectedPage);
       gridItems = filterBadgedVideos(gridItems, detectedPage);
+      stripCountsFromItems(gridItems, detectedPage);
       gridItems = filterByKeyword(gridItems, detectedPage);
       gridItems = filterHiddenChannels(gridItems, detectedPage);
       if (detectedPage === 'playlists') gridItems = filterHiddenSpecialPlaylistTiles(gridItems);
@@ -1098,21 +1353,21 @@ JSON.parse = function () {
     if (r?.continuationContents?.sectionListContinuation?.contents) {
       const contSlc = r.continuationContents.sectionListContinuation;
       processShelves(contSlc.contents, false, detectedPage);
-      consolidateShelves(contSlc.contents, 'continuation.sectionList', detectedPage, !!contSlc.continuations, filterShortsFromItems);
+      timeFilter('shelves', () => consolidateShelves(contSlc.contents, 'continuation.sectionList', detectedPage, !!contSlc.continuations, filterShortsFromItems));
     }
 
     if (r?.continuationContents?.tvSurfaceContentContinuation?.content?.sectionListRenderer?.contents) {
       const tvSlc = r.continuationContents.tvSurfaceContentContinuation.content.sectionListRenderer;
       clearCarryover();
       processShelves(tvSlc.contents, false, detectedPage);
-      consolidateShelves(tvSlc.contents, 'continuation.tvSurface.sectionList', detectedPage, !!tvSlc.continuations, filterShortsFromItems);
+      timeFilter('shelves', () => consolidateShelves(tvSlc.contents, 'continuation.tvSurface.sectionList', detectedPage, !!tvSlc.continuations, filterShortsFromItems));
     }
 
     if (r?.continuationContents?.pivotContinuation?.contents) {
       const contPivot = r.continuationContents.pivotContinuation;
       appendFileOnlyLog('pivot.continuation.hit', { count: contPivot.contents.length });
       processShelves(contPivot.contents, false, detectedPage);
-      consolidateShelves(contPivot.contents, 'continuation.pivot', detectedPage, !!contPivot.continuations, filterShortsFromItems);
+      timeFilter('shelves', () => consolidateShelves(contPivot.contents, 'continuation.pivot', detectedPage, !!contPivot.continuations, filterShortsFromItems));
     }
 
     if (r?.continuationContents?.horizontalListContinuation?.items) {
@@ -1184,13 +1439,14 @@ JSON.parse = function () {
             const tabSlr = tab?.tabRenderer?.content?.tvSurfaceContentRenderer?.content?.sectionListRenderer;
             if (tabSlr && Array.isArray(tabSlr.contents)) {
               processShelves(tabSlr.contents, true, tabPage);
-              consolidateShelves(tabSlr.contents, tabPath, tabPage, !!tabSlr.continuations, filterShortsFromItems);
+              timeFilter('shelves', () => consolidateShelves(tabSlr.contents, tabPath, tabPage, !!tabSlr.continuations, filterShortsFromItems));
             }
             const tabGridItems = tab?.tabRenderer?.content?.tvSurfaceContentRenderer?.content?.gridRenderer?.items;
             if (Array.isArray(tabGridItems)) {
               let filteredTabGrid = hideVideo(tabGridItems, tabPage);
               filteredTabGrid = filterShortsFromItems(filteredTabGrid, tabPage);
               filteredTabGrid = filterBadgedVideos(filteredTabGrid, tabPage);
+              stripCountsFromItems(filteredTabGrid, tabPage);
               filteredTabGrid = filterByKeyword(filteredTabGrid, tabPage);
               filteredTabGrid = filterHiddenChannels(filteredTabGrid, tabPage);
               if (tabPage === 'playlists') filteredTabGrid = filterHiddenSpecialPlaylistTiles(filteredTabGrid);
@@ -1215,7 +1471,7 @@ JSON.parse = function () {
         const nonWatchWnSlr = r.contents.singleColumnWatchNextResults.pivot.sectionListRenderer;
         if (!signinReminderEnabled) nonWatchWnSlr.contents = nonWatchWnSlr.contents.filter(elm => !elm.alertWithActionsRenderer);
         processShelves(nonWatchWnSlr.contents, false, detectedPage);
-        consolidateShelves(nonWatchWnSlr.contents, 'watchNext', detectedPage, !!nonWatchWnSlr.continuations, filterShortsFromItems);
+        timeFilter('shelves', () => consolidateShelves(nonWatchWnSlr.contents, 'watchNext', detectedPage, !!nonWatchWnSlr.continuations, filterShortsFromItems));
         if (window.queuedVideos.videos.length > 0) {
           const queuedVideosClone = window.queuedVideos.videos.slice();
           queuedVideosClone.unshift(TileRenderer('Clear Queue', { customAction: { action: 'CLEAR_QUEUE' } }));
@@ -1255,8 +1511,11 @@ JSON.parse = function () {
       r.playerOverlays.playerOverlayRenderer.timelyActionRenderers = [];
     }
 
-    filterPlayerButtonsInResponse(r);
-    hideViewCountsAndBadges(r);
+    timeFilter('playerButtons', () => filterPlayerButtonsInResponse(r));
+    timeFilter('playlistEnd', () => stopAtPlaylistEnd(r));
+    stopForcedSubtitles(r);
+    timeFilter('viewCounts', () => hideViewCountsAndBadges(r));
+    timeFilter('dislikes', () => addDislikes(r));
     if (r?.transportControls?.transportControlsRenderer?.promotedActions && configRead('enableSponsorBlockHighlight')) {
       try {
         if (window?.sponsorblock?.segments) {
@@ -1268,7 +1527,8 @@ JSON.parse = function () {
       } catch (_) { }
     }
 
-    processTileArraysDeep(r, detectedPage, 'response', 0, filterShortsFromItems);
+    mark('browseMs');
+    timeFilter('tilesDeep', () => processTileArraysDeep(r, detectedPage, 'response', 0, filterShortsFromItems));
     return r;
   } catch (error) {
     appendFileOnlyLog('parse.error', { msg: String(error), stack: String(error?.stack || '').slice(0, 200) });
@@ -1279,6 +1539,17 @@ JSON.parse = function () {
     return r;
   } finally {
     _parseDepth--;
+    if (_startedAt) {
+      // Runs on every path, including the watch branch's own return and the
+      // catch, so no exit is unaccounted for.
+      mark('tailMs');
+      const _took = Date.now() - _startedAt;
+      noteParseCost(_took);
+      // The aggregate says how much; this says which response, which is the
+      // part that can be acted on. nativeMs is how long JSON.parse itself
+      // took, so a slow line says which side of it was slow.
+      noteParseShape(_took, window.__ttLastDetectedPage, r, _startedAt - _enteredAt, _marks);
+    }
   }
 };
 
@@ -1314,6 +1585,8 @@ function processShelves(shelves, shouldAddPreviews = true, pageHint = null) {
   filterChannelShelves(shelves, activePage);
   filterMusicShelves(shelves, activePage);
   filterSurveyShelves(shelves, activePage);
+  filterPremiumShelves(shelves, activePage);
+  logPageAlerts(shelves, activePage);
   for (let i = shelves.length - 1; i >= 0; i--) {
     try {
       const shelve = shelves[i];
@@ -1365,6 +1638,7 @@ function processShelves(shelves, shouldAddPreviews = true, pageHint = null) {
       if (!Array.isArray(shelfItems)) continue;
       shelfItems = filterHiddenSpecialPlaylistTiles(shelfItems);
       shelfItems = filterBadgedVideos(shelfItems, activePage);
+      stripCountsFromItems(shelfItems, activePage);
       shelfItems = filterByKeyword(shelfItems, activePage);
       shelfItems = filterHiddenChannels(shelfItems, activePage);
       shelve.shelfRenderer.content.horizontalListRenderer.items = shelfItems;
@@ -1407,7 +1681,6 @@ function processShelves(shelves, shouldAddPreviews = true, pageHint = null) {
   // Last, so it sees shelves after every other filter — deduping earlier would
   // let an ad or Shorts tile claim the "first occurrence" and hide the real one.
   dedupeShelves(shelves, activePage);
-  logSubscriptionsShelfShape(shelves, activePage);
 }
 
 // ===== addPreviews =====
@@ -1428,8 +1701,77 @@ function addPreviews(items) {
 
 // ===== deArrowify =====
 
+/**
+ * Why the cache below exists, in one capture.
+ *
+ * deArrowify runs inside the JSON.parse hook, on a response that is still a
+ * plain object nobody has read. The branding request it fires comes back a few
+ * hundred milliseconds later and writes the title into that object — after
+ * YouTube TV has built the tile from it and put it on screen. So the request
+ * succeeds and the title does not change. Upstream measured roughly 190
+ * successful branding requests and not one visible title
+ * (reisxd/TizenTube#741).
+ *
+ * Their remedy holds the /browse, /search and /next readyState 4 handlers for
+ * up to two seconds while branding is fetched. With five concurrent requests
+ * and forty items that is eight round trips, so the ceiling would be hit on
+ * most loads and every navigation on a Chrome 47 TV would pay it.
+ *
+ * So branding is remembered instead — see deArrowCache.js. Anything already
+ * known is written during parsing, before the app reads the object, which is
+ * the only moment a title change is guaranteed to show. Anything unknown is
+ * still fetched in the background and still written late, but its real job is
+ * to be in the cache the next time the video appears. Nothing waits.
+ */
+
+/** The winning title and thumbnail timestamp out of a branding response. */
+function _deArrowPick(data) {
+  let title = null;
+  let thumbTimestamp = null;
+  try {
+    if (Array.isArray(data.titles) && data.titles.length > 0) {
+      const best = data.titles.reduce((max, t) => max.votes > t.votes ? max : t);
+      if (best && typeof best.title === 'string' && best.title) title = best.title;
+    }
+  } catch (_) { }
+  try {
+    if (Array.isArray(data.thumbnails) && data.thumbnails.length > 0) {
+      const best = data.thumbnails.reduce((max, t) => max.votes > t.votes ? max : t);
+      if (best && best.timestamp !== null && best.timestamp !== undefined) thumbTimestamp = best.timestamp;
+    }
+  } catch (_) { }
+  return { title, thumbTimestamp };
+}
+
+/**
+ * Write branding into one item.
+ *
+ * Shared by both paths — the cached one during parsing and the fetched one
+ * afterwards — so there is a single place that knows how a tile and a lockup
+ * differ. The thumbnail toggle is read here rather than before storing, so
+ * switching thumbnails on later uses what is already remembered instead of
+ * asking for all of it again.
+ */
+function _deArrowApply(item, isLockup, videoID, title, thumbTimestamp) {
+  if (title) {
+    try {
+      if (isLockup) setLockupTitle(item, title);
+      else item.tileRenderer.metadata.tileMetadataRenderer.title.simpleText = title;
+    } catch (_) { }
+  }
+  if (thumbTimestamp !== null && thumbTimestamp !== undefined && configRead('enableDeArrowThumbnails')) {
+    try {
+      const dearrowThumb = [{ url: `https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=${videoID}&time=${thumbTimestamp}`, width: 1280, height: 640 }];
+      if (isLockup) setLockupThumbnails(item, dearrowThumb);
+      else item.tileRenderer.header.tileHeaderRenderer.thumbnail.thumbnails = dearrowThumb;
+    } catch (_) { }
+  }
+}
+
 function deArrowify(items) {
   if (!Array.isArray(items)) return;
+  let applied = 0;
+  let queued = 0;
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i];
     if (!item || typeof item !== 'object') continue;
@@ -1444,31 +1786,42 @@ function deArrowify(items) {
       ? String(lockupVideoId(capturedItem) || lockupWatchEndpoint(capturedItem)?.videoId || '')
       : String(capturedItem.tileRenderer.contentId || capturedItem.tileRenderer.onSelectCommand?.watchEndpoint?.videoId || '');
     if (!videoID || videoID.length !== 11) { appendFileOnlyLog('dearrow.skip', { reason: 'no_video_id', lockup: isLockup, contentId: (isLockup ? lockupVideoId(capturedItem) : capturedItem.tileRenderer.contentId) || null }); continue; }
+
+    const known = readBranding(videoID);
+    if (known) {
+      // A remembered "this video has nothing" is why the fetch is skipped;
+      // most videos have no submission, and without it every Home load would
+      // ask about the same forty for ever.
+      if (known.title || known.thumbTimestamp !== null) {
+        _deArrowApply(capturedItem, isLockup, videoID, known.title, known.thumbTimestamp);
+        applied++;
+      }
+      continue;
+    }
+
+    queued++;
     _deArrowEnqueue(() =>
       fetch(`https://sponsor.ajay.app/api/branding?videoID=${videoID}`)
         .then(res => { if (!res.ok) return null; return res.json(); })
         .then(data => {
           if (!data) return;
-          if (Array.isArray(data.titles) && data.titles.length > 0) {
-            try {
-              const mostVoted = data.titles.reduce((max, title) => max.votes > title.votes ? max : title);
-              if (isLockup) setLockupTitle(capturedItem, mostVoted.title);
-              else capturedItem.tileRenderer.metadata.tileMetadataRenderer.title.simpleText = mostVoted.title;
-            } catch (_) { }
-          }
-          if (Array.isArray(data.thumbnails) && data.thumbnails.length > 0 && configRead('enableDeArrowThumbnails')) {
-            try {
-              const mostVotedThumbnail = data.thumbnails.reduce((max, thumbnail) => max.votes > thumbnail.votes ? max : thumbnail);
-              if (mostVotedThumbnail.timestamp !== null && mostVotedThumbnail.timestamp !== undefined) {
-                const dearrowThumb = [{ url: `https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=${videoID}&time=${mostVotedThumbnail.timestamp}`, width: 1280, height: 640 }];
-                if (isLockup) setLockupThumbnails(capturedItem, dearrowThumb);
-                else capturedItem.tileRenderer.header.tileHeaderRenderer.thumbnail.thumbnails = dearrowThumb;
-              }
-            } catch (_) { }
-          }
+          const picked = _deArrowPick(data);
+          // Stored before it is applied, because the storing is the part that
+          // reliably achieves something: this write may well be too late to
+          // change what is already on screen.
+          writeBranding(videoID, picked.title, picked.thumbTimestamp);
+          _deArrowApply(capturedItem, isLockup, videoID, picked.title, picked.thumbTimestamp);
         })
         .catch(err => appendFileOnlyLog('dearrow.fetch.error', { videoID, msg: String(err?.message || err) }))
     );
+  }
+  // One line per response, not one per tile — forty identical lines say what
+  // one says. This is also the line that answers whether any of this works:
+  // appliedFromCache rising while fetched falls means titles are landing
+  // before the app reads them, and appliedFromCache staying at zero across
+  // several visits would mean the cache is not surviving.
+  if (applied || queued) {
+    appendFileOnlyLog('dearrow.pass', { appliedFromCache: applied, fetched: queued, remembered: brandingCacheSize() });
   }
 }
 
@@ -1639,6 +1992,91 @@ function finishLongPressMenu(item, menuItems) {
 }
 
 let _lastLoggedNonVideoTileKeys = null;
+// Once per page: the shape is what is worth knowing, not the count.
+let _loggedTileWithoutLines = false;
+
+/**
+ * A playlist tile or a channel tile, told apart by what opens it.
+ *
+ * Both open with a browseEndpoint rather than a watchEndpoint, which is why
+ * neither has ever been given a long press menu here. The id says which is
+ * which: a channel's is UC…, a playlist's browse id is its playlist id with VL
+ * in front, and Watch Later and Liked appear as plain WL and LL on the tile's
+ * contentId.
+ *
+ * Both endpoint shapes seen on device are read. A capture from both TVs showed
+ * non-video tiles arriving as either {clickTrackingParams, browseEndpoint} or
+ * {clickTrackingParams, commandExecutorCommand} — channelShelfHider.js already
+ * reads the second for the same reason.
+ *
+ * Anything else — a topic tile, a Shorts tile, FEsubscriptions — comes back
+ * null and falls through to the existing handling untouched. Round topic tiles
+ * ("Palworld – Thema") in particular must not be mistaken for channels, which
+ * is why this keys on the id and not on the tile's round style.
+ */
+// Signatures of tiles already reported as rejected, so a shelf of a hundred
+// tiles of the same shape logs once. Capped because the set is keyed partly on
+// an id prefix and a long session should not be able to grow it without bound.
+const _rejectedTiles = new Set();
+const MAX_REJECTED_LOGGED = 40;
+
+function noteRejectedTile(signature, payload) {
+  if (_rejectedTiles.has(signature) || _rejectedTiles.size >= MAX_REJECTED_LOGGED) return;
+  _rejectedTiles.add(signature);
+  appendFileOnlyLog('addLongPress.browseTileRejected', payload);
+}
+
+function browseTileInfo(item) {
+  const tile = item?.tileRenderer;
+  if (!tile) return null;
+  const select = tile.onSelectCommand;
+  // A video is never one of these, and asking first is not just an early out.
+  // The id falls back to contentId for tiles that carry it there, and a video's
+  // contentId is its video id — an 11-character id that happens to begin with
+  // VL would otherwise be read as a playlist and handed the wrong menu.
+  if (select?.watchEndpoint || select?.reelWatchEndpoint) return null;
+  const commands = select?.commandExecutorCommand?.commands;
+  const browseId = select?.browseEndpoint?.browseId
+    || (Array.isArray(commands) ? commands.map(c => c?.browseEndpoint?.browseId).find(Boolean) : null)
+    || tile.contentId
+    || '';
+  const id = String(browseId).trim();
+  if (!id) {
+    // A tile with no browse id anywhere this looks. If the library's playlist
+    // tiles turn out to be shaped differently from the ones that work, this is
+    // the line that says so, and the select command's keys say where the id
+    // went instead.
+    noteRejectedTile('noid:' + Object.keys(select || {}).sort().join(','), {
+      reason: 'noBrowseId',
+      select: Object.keys(select || {}),
+      nested: Array.isArray(commands) ? commands.map(c => Object.keys(c || {})[0] || '?') : null,
+      style: tile.style || null,
+      page: detectCurrentPage(),
+    });
+    return null;
+  }
+  const title = tile.metadata?.tileMetadataRenderer?.title?.simpleText || '';
+  const thumbnails = tile.header?.tileHeaderRenderer?.thumbnail?.thumbnails || [];
+
+  if (/^UC[\w-]{10,}$/.test(id)) return { kind: 'channel', id, title, thumbnails };
+  // VL-prefixed, or the two special playlists as they appear on a tile.
+  const upper = id.toUpperCase();
+  if (/^VL./.test(upper) || upper === 'WL' || upper === 'LL') {
+    return { kind: 'playlist', id, title, thumbnails };
+  }
+  // An id that is neither a channel nor a playlist by these rules. Mostly
+  // topic and FE tiles, which is correct and expected — but if a library
+  // playlist ever arrives with an unprefixed id, it lands here silently, and
+  // the prefix alone is enough to recognise that without logging whole ids.
+  noteRejectedTile('id:' + id.slice(0, 4), {
+    reason: 'unrecognisedId',
+    idPrefix: id.slice(0, 4),
+    length: id.length,
+    style: tile.style || null,
+    page: detectCurrentPage(),
+  });
+  return null;
+}
 
 function addLongPress(items) {
   if (!Array.isArray(items)) return;
@@ -1689,6 +2127,48 @@ function addLongPress(items) {
         }
         continue;
       }
+      // A playlist or channel tile gets its own small menu, before the style
+      // check: a channel avatar is a round tile, which that check turns away.
+      // Only when the tile has no menu of its own — YouTube's own menu is left
+      // alone here as everywhere else — and only when there is something to
+      // put in it, so a tile never gains a menu that opens empty.
+      if (configRead('enableLongPress') && !item.tileRenderer.onLongPressCommand) {
+        const browseInfo = browseTileInfo(item);
+        if (browseInfo) {
+          const browseMenu = browseTileLongPressData(browseInfo);
+          if (browseMenu) {
+            item.tileRenderer.onLongPressCommand = browseMenu;
+            // Reported: these menus attach — 110 playlist tiles in one
+            // capture — and long pressing a playlist in the library still
+            // shows nothing, while the same menu on a channel tile and the
+            // video menu on a video both work. So the attachment is not the
+            // question any more and the tile is. The style is the first
+            // suspect, since the video path only ever ran for
+            // TILE_STYLE_YTLR_DEFAULT and VERTICAL_LIST, and a capture has
+            // shown library tiles in SQUARE and ROUND as well — a style whose
+            // component never binds the gesture would look exactly like this.
+            // Logged with the page and whether the thumbnail came through,
+            // because an empty thumbnail is the other way the dialog could
+            // fail to draw.
+            appendFileOnlyLog('addLongPress.browseTile', {
+              kind: browseInfo.kind,
+              id: browseInfo.id,
+              entries: browseMenu.showMenuCommand.menu.menuRenderer.items.length,
+              // Which ones, not just how many. A count alone could not
+              // distinguish a menu that was built short from one the user's
+              // own long press settings had filtered, and that distinction
+              // was the answer: entries reusing the video menu's ids were
+              // being removed by its hidden list.
+              ids: browseMenu.showMenuCommand.menu.menuRenderer.items.map((entry) => (entry && entry.__ttMenuId) || null),
+              style: item.tileRenderer.style || null,
+              page: detectCurrentPage(),
+              thumbs: (browseInfo.thumbnails || []).length,
+              select: Object.keys(item.tileRenderer.onSelectCommand || {}),
+            });
+          }
+          continue;
+        }
+      }
       if (item.tileRenderer.style !== 'TILE_STYLE_YTLR_DEFAULT' && item.tileRenderer.style !== 'TILE_STYLE_YTLR_VERTICAL_LIST') {
         // Diagnostic: reported promoted/sponsored video tiles (label +
         // Watch button + 3-dot "hide ad" menu) embedded inside normal
@@ -1723,7 +2203,27 @@ function addLongPress(items) {
         }
         continue;
       }
-      const subtitle = item.tileRenderer.metadata.tileMetadataRenderer.lines[0].lineRenderer.items[0].lineItemRenderer.text;
+      // Reached blind before, and some tiles carry no metadata lines at all:
+      //
+      //   addLongPress.item.error {"message":"Cannot read property '0' of undefined"}
+      //
+      // Six of those inside one second in a capture. The throw was caught and
+      // the tile skipped, which was the right outcome, but it was reached by
+      // way of an exception and a log line — and a log line emitted inside a
+      // response costs this TV real time. Checking is cheaper than catching.
+      const subtitleNode = item.tileRenderer.metadata.tileMetadataRenderer.lines?.[0]
+        ?.lineRenderer?.items?.[0]?.lineItemRenderer?.text;
+      if (!subtitleNode) {
+        if (!_loggedTileWithoutLines) {
+          _loggedTileWithoutLines = true;
+          appendFileOnlyLog('tile.noMetadataLines', {
+            style: item.tileRenderer.style || null,
+            metadataKeys: Object.keys(item.tileRenderer.metadata.tileMetadataRenderer || {}),
+          });
+        }
+        continue;
+      }
+      const subtitle = subtitleNode;
       const data = longPressData({ videoId: item.tileRenderer.contentId, thumbnails: item.tileRenderer.header.tileHeaderRenderer.thumbnail.thumbnails, title: item.tileRenderer.metadata.tileMetadataRenderer.title.simpleText, subtitle: subtitle.runs ? subtitle.runs[0].text : subtitle.simpleText, watchEndpointData: item.tileRenderer.onSelectCommand.watchEndpoint, item });
       finishLongPressMenu(item, data.showMenuCommand.menu.menuRenderer.items);
       item.tileRenderer.onLongPressCommand = data;

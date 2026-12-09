@@ -28,8 +28,7 @@ they matter for understanding "what code path am I changing":
 2. **Standalone mode (`standalone/`).** A self-contained, separately
    installable Tizen app that doesn't need TizenBrew at all. See
    "Standalone mode" section below — it's non-trivial and has its own
-   quirks, including an unresolved packaging/signing issue (see "Known
-   unresolved issues").
+   quirks. It is the path in daily use (see "Known issues").
 
 Both paths ultimately load the *same* `mods/userScript.js` bundle from the
 npm CDN at runtime — standalone mode does not bundle a copy of the mod
@@ -61,6 +60,15 @@ mods/                        # the userscript — THIS IS WHERE MOST FEATURE WOR
     language-names.js
     resources/*.json          # 27 language files — see "Translations" section
   utils/
+    log.js                     # appendFileOnlyLog / appendVisibleLog — the shared structured log
+                                # (file log, syslog, remote access page, on-screen console)
+    page.js                    # detectCurrentPage / detectPageFromResponse / detectAndStorePage
+    tileItem.js                # getItemVideoId / getItemTitle / channelNameOf for any tile renderer shape
+    lockupViewModel.js         # the one place that knows the lockupViewModel tile shape
+    logCategories.js           # log categories (logCategories config) and verbosity
+    syslog.js                  # syslog sender (via the standalone service)
+                                # fetchBrowseRaw stays in features/playlistBatchCollect.js: it needs
+                                # the browse context/headers and raw-fetch flag that module's hooks own
     ASTParser.js               # esprima/estraverse-based pattern finder, used to
                                 # locate YouTube's internal functions/classes that
                                 # aren't exposed by name (YouTube's TV app code is
@@ -75,9 +83,14 @@ standalone/                  # standalone installable app — see "Standalone mo
   config.xml                  # Tizen app manifest — app id: krx3dTtSt1.TizenTubeStandalone
   index.html                  # loading screen, decides injector vs proxy path
   icon.png, icon_16b9.png
+  preview/preview.js          # PreviewService: publishes the TV home bar row (Smart Hub Preview) from
+                                # tt-home-bar-preview.json and exits; plain ES5, copied as-is (Node 4.4.3)
   service/                    # standalone's own local proxy + CDP injector (NOT mods/'s service/)
     index.js                  # Express proxy: rewrites youtube.com/tv, injects userscript <script> tag
     injector.js               # CDP-based injector (same technique TizenBrew itself uses)
+    remoteAccess.js           # LAN page on 0.0.0.0:8098 (PIN): live log buffer, optional JS eval in the
+                                # page via injector.evaluateInPage. Core modules only, created early in
+                                # index.js so its buffer catches startup. 8099 stays on 127.0.0.1.
     bootstrap.js               # plain ES5 (no ncc/bundling) — copied through as-is to dist/index.js,
                                 # the actual tizen:service entry point. require()s dist/bundle.js
                                 # (the real ncc bundle of index.js/injector.js/express/etc, output
@@ -85,7 +98,7 @@ standalone/                  # standalone installable app — see "Standalone mo
                                 # SyntaxError while Node parses that huge bundle — which can't be
                                 # caught from inside the bundle itself, since parse errors happen
                                 # before any of that file's own code runs — is at least catchable
-                                # and loggable here. See "Known unresolved issues" re: Tizen 5.5.
+                                # and loggable here. See "Known issues" (history) re: Tizen 5.5.
     build-service.js          # ncc-bundles index.js, regex-patches known bundled-dep bugs, Babel-
                                 # transpiles the bundle for Node 4.4.3, → dist/bundle.js; copies
                                 # bootstrap.js → dist/index.js unmodified
@@ -96,18 +109,26 @@ standalone/                  # standalone installable app — see "Standalone mo
     build-publish-cleanup.yml   # push to main: bump version, build, npm publish, cleanup old npm versions
     build-standalone-release.yaml  # builds/signs standalone/ into a .wgt via Tizen Studio, GitHub Release
     codeql.yml                  # security scanning
+    i18n-check.yml              # PRs: en/de key + placeholder parity, keys used in mods/ must exist
+    runtime-syntax-check.yml    # PRs: built bundles must parse on Node 4.4.3 (service) / Chrome 47 (userscript)
     claude.yml
   assets/
     profiles.xml                 # Tizen Studio signing profile for standalone (see Known issues)
 
 scripts/tampermonkey/         # local Chrome-based dev/test loader — see README.md
-scripts/log-receiver/         # PC-side PS1 receiver for logServer.js's remote logging (see Feature map)
+scripts/i18n-check/           # CI-only en/de translation check (run by i18n-check.yml; also runnable locally)
+scripts/runtime-syntax-check/ # CI-only: compiles built bundles in old V8 (run by runtime-syntax-check.yml)
 scripts/npm-cleanup/          # local `npm unpublish` of old versions, with a 2FA code — the publish
                                 # workflow attempts removal too, but npm refuses it from any token it
                                 # still issues, so this is the only path that works
-scripts/pc-installer/         # PC-side install/update script (SDB from the PC, no on-device installer app
-                                # needed) — workaround for the Host PC IP 127.0.0.1 conflict with standalone's
-                                # proxy path; in progress, see AGENTS.md "Known unresolved issues"
+scripts/pc-installer/         # PC-side PS1: installs a release .wgt over SDB from the PC (Host PC IP
+                                # need not be 127.0.0.1); keeps its state in installer-config.json (ignored)
+scripts/dns-watch/            # PC-side PS1: watches the LAN resolvers for the DNS stalls that starve
+                                # playback; writes dns-watch.log (ignored)
+scripts/tv-smoke-check/       # PC-side check of a TV over Remote Access (8098): status, logs, version
+                                # (window.__ttVersion), startup check (window.__ttInternals), main pages,
+                                # optional playback. Keep those two globals when touching userScript.js /
+                                # internalsCheck.js
 ```
 
 ## Configuration system (`mods/config.js`)
@@ -135,17 +156,30 @@ scripts/pc-installer/         # PC-side install/update script (SDB from the PC, 
 | `updater.js` | Checks for and applies TizenTube updates. |
 | `moreSubtitles.js` | Adds extra subtitle language options. |
 | `preferredVideoQuality.js` | Applies `preferredVideoQuality`/`videoPreferredCodec` on playback start. |
+| `hdr.js` | "Allow HDR" (`enableHdr`, default on; ported from upstream #784). Off: `MediaSource.isTypeSupported` answers false for HDR types and HDR video formats are dropped from `streamingData.adaptiveFormats` while an SDR video format is left. Logs `hdr.removed` / `hdr.keptNoSdr`. |
+| `resumePosition.js` | `enableResumeFix` (default on; ported from upstream #781): keeps the last position per video in localStorage `ytaf-resume-positions` (from `<video>` events, filtered through `playbackProgress.js` `mainVideoId()` so ads/previews don't count; dropped near the end) and raises `watchEndpoint.startTimeSeconds` in `resolveCommand.js`, so tiles loaded before watching resume correctly. Logs `resumePosition.applied`. |
 | `autoFrameRate.js` | Matches TV frame rate to video (Tizen-specific `h5vcc.tizentube.SetFrameRate` API when available). |
 | `userAgentSpoofing.js` | UA string overrides. |
 | `enableFeatures.js` | Force-enables YouTube features normally gated because YT treats the TV as a low-end device. |
-| `hideWatched.js` | Watched-video hiding/threshold logic; also hosts shared logging helpers (`appendFileOnlyLog`) and playlist button injection used by `playlistContinue.js`. |
+| `hideWatched.js` | Watched-video hiding/threshold logic; also hosts playlist button injection used by `playlistContinue.js`. Logging and page detection live in `mods/utils/log.js` / `mods/utils/page.js`. |
 | `playlistContinue.js` | "Continue playlist" / queued-videos behavior, built on `hideWatched.js`'s helpers. |
 | `libraryTabHider.js` | Hides library tabs per `hiddenLibraryTabIds`. |
 | `specialPlaylistHider.js` | Hides Watch Later / Liked Videos shelves/tiles per `hiddenSpecialPlaylist*` config. |
 | `shorts.js` | Shorts-related behavior (`enableShorts`). |
 | `videoQueuing.js` | Manual video queue feature. |
 | `playlistBatchCollect.js` | Batch-collects playlist items (`enablePlaylistBatchCollect`). |
-| `logServer.js` | Optional remote log server (`logServerEnabled`) for on-device debugging. In TizenBrew mode, relays via TizenBrew's own `127.0.0.1:8081` service + CDP-queue fallback. In standalone mode (`window.location.hostname === 'localhost'`), instead POSTs to the standalone service's own `POST /tizentube/log` (see `standalone/service/index.js`), which relays to the PC receiver at `logServerHost`:`logServerPort` (same `/tv-log` path/JSON shape as TizenBrew's `remoteLogger.js`, so the receiver script at `scripts/log-receiver/receiver.ps1` works for both). Host/port are set via the RED-key theme overlay (`mods/ui/ui.js`), standalone-only fields — there's no free-text entry in the native TV settings menu. The standalone *service itself* also self-logs its own lifecycle (startup, uncaught exceptions, DIAL service load, proxy errors) unconditionally to a hardcoded `DEFAULT_LOG_HOST`/`DEFAULT_LOG_PORT` in `standalone/service/index.js`, independent of any page config — added specifically because the service can crash before the page/userscript ever loads, at which point page-driven config never gets read. `relayLog` (the single choke point both the page-side proxy fetch and the CDP-queue drain ultimately funnel through) tracks per-`host:port` availability: after the first failed attempt (fast `ECONNREFUSED`, or a 3s timeout for a genuinely unreachable host that would otherwise hang far longer at the OS TCP-connect level) it skips all further attempts to that target for the rest of the process, so an unreachable/not-running PC receiver can't add repeated delay to every subsequent log call. |
+| `logServer.js` | Standalone only: sends page log lines to the service for the remote access page (`remoteAccess.js`), only while that page is open (`isRelayActive()` = `window.__ttRemoteViewer`). Proxy path: queued `POST /tizentube/log`; CDP path: `window.__ttLogQueue`, drained by `injector.js`'s poll. The service's `relayLog` only feeds the remote access buffer; syslog is sent separately. The PC log receiver (`scripts/log-receiver`, TCP 3030, `logServerEnabled`/`Host`/`Port`, the RED-key host/port fields) and the TizenBrew `127.0.0.1:8081` relay were removed once remote access replaced them; `tt-log-receiver.json` keeps its name but now only stores the syslog target. |
+| `remoteAccess.js` | Standalone only (`enableRemoteAccess`, off by default and kept across restarts; `enableRemoteEval`, reset to off on every page load and switched off by the service 2 h after it was turned on — the page follows the service's answer). Tells the service what the settings say — CDP path: `window.__ttRemoteAccess`, drained by `injector.js`'s log poll, which writes the answer back to `window.__ttRemoteInfo`; proxy path: `POST /tizentube/remoteAccess`. The service (`standalone/service/remoteAccess.js`) serves a page on TCP 8098 with an 8-digit PIN (`crypto.randomBytes`) kept in `tt-remote-access.json` (bookmarks keep working; *New PIN* replaces it; eval is never written there). `GET /?pin=` swaps the PIN for an HttpOnly SameSite=Strict session cookie and redirects; the API takes the cookie or `X-TT-Pin` (smoke-check), never `?pin`. Only a given wrong PIN counts: 10 per IP → 10 min lockout, 30 in an hour from anywhere → `locked` (kept in the file) until *New PIN*. Host must be a TV LAN IP:8098, a present Origin must match it, `/api/eval` needs `Content-Type: application/json`. On 8099, `/tizentube/*` requires Host `localhost`/`127.0.0.1:8099` and refuses http(s) Origins other than that (index.html's file origin passes); `/tizentube/remoteAccess` gets no CORS at all. Its log buffer is fed by `relayLog`, so it holds every service line plus page lines. Page lines are sent while the remote page is open (`window.__ttRemoteViewer`: pushed by the injector poll on change, polled via `GET /tizentube/remoteAccess` on the proxy path; true while `/api/logs` was asked within 10 s), independent of syslog — `logServer.js` `isRelayActive()`. JS eval runs via `injector.evaluateInPage` (CDP path only; promises are awaited by polling, 30 s). Ports for firewalls are in README "Network ports". |
+| `homeBarPreview.js` | Standalone only: builds TizenTube's row on the TV home bar (Smart Hub Preview, TVs up to 2021) from the latest unfinished history entry, the latest playlists and the subscriptions page, via the InnerTube client; hands it to the service (POST on the proxy path, `window.__ttHomeBarPreview` drained by the injector's CDP poll otherwise). `openLaunchAction()` opens what a tile asked for (`window.__ttLaunchAction`, set by the injector from index.html's `ttLaunch`). |
+| `premiumShelfHider.js` | `hidePremiumShelves` (default off): removes YouTube Premium upsell shelves ("Mit YouTube Premium noch mehr …-Content ansehen") from `processShelves`, so both response paths are covered. They are ordinary `shelfRenderer`s with video tiles; matched on the header `avatarLockupRenderer` title containing "YouTube Premium", or "premium" plus a `YPC` badge style. Logs `premiumShelf.removed` with the title. Not `statementBannerRenderer`, which is a different Home entry. |
+| `pageAlertLog.js` | Logs (never removes) `alertWithActionsRenderer` entries among a page's rows, called from `processShelves`: the whole renderer as `pageAlert.seen` (verbatim, category 'other'), once per distinct content per session. Added after the 5.5 TV showed a "device too old for YouTube" banner on Home (2026-12-02) whose text the old diagnostic did not record. |
+| `subscriptionChannelFilter.js` | Channels hidden only on the Subscriptions page (and the subscriptions part of the home bar row), picked in `mods/ui/subscriptionChannelsSettings.js` from the channel list (browse `FEchannels`) plus the uploaders of feed videos. The picker fetches those pages with `fetchBrowseRaw` (playlistBatchCollect.js: captured context/headers, unpatched parse), because through the InnerTube client the parse hook strips watched videos and hidden channels first and the list came out empty; hidden channels are listed first. Feed tiles carry no channel id and often show an artist or "X und 2 weitere", so each video's uploader is looked up once via oEmbed (`author_name`) and cached in localStorage `ytaf-video-uploaders`; applied through `channelHider.js`'s `filterHiddenChannels` when the page is `subscriptions`. |
+| `subscriptionAgeSort.js` | Called from `consolidateShelves` (hideWatched.js) on Subscriptions: sorts the pooled videos newest first by the age line on the tile ("vor 22 Stunden", "3 days ago"; de/en only), because the first row ("Relevanteste") is sorted by relevance and would otherwise fill the top rows out of order. Tiles without a readable age take their predecessor's age; stable sort. Across continuation batches: videos older than the oldest tile in the response's normal (feed) rows are held in the carryover and sorted again with the next response (at least one row is always built); the last response shows everything. Logs `consolidate.sortByAge` (with `frontier`, `held`). |
+| `internalsCheck.js` | Startup check (`enableInternalsCheck`, default on): once `resolveCommand` exists plus 10s, looks up every icon name TizenTube uses (its own `ICONS` list) in the app's icon registry (the big string-valued `Map` on `_yttv`) and the internals other modules find by string (`resolveCommand`, InnerTube `mappings`, `_yttv` `JSON.parse`, `ENABLE_PREVIEWS_WITH_SOUND`, `this.actionName`); once the first video plays (not when the `<video>` element appears, which YouTube TV has from start), the player container `customUI.js` patches and its button groups. Shows one toast per phase listing missing names, silent otherwise; logs under `internals.`. The result per phase is also kept in `window.__ttInternals` (`{ disabled: true }` when off) for `scripts/tv-smoke-check`. **Add new icon names to `ICONS` when you use them**, or they go unchecked. |
+| `injectorAlive.js` | CDP path only: `checkInjector()` waits for a fresh `window.__ttInjectorSeenAt` stamp (set by `injector.js`'s log poll every 2 s) and answers alive/gone/unknown. `resumeAfterSuspend.js` skips its wake reload when the injector is gone (a reload would bring back YouTube without the mod) and asks the user to reopen TizenTube. 'unknown' (proxy path, or a service older than the stamp) keeps the old behaviour. When the injected session's CDP connection drops, `injector.js` `reattach()` reconnects to the same debug port every 3 s (no relaunch), skips contexts that already carry the mod (`window.__ttStandalone`), and injects new ones; the page waits up to 15 s for that before giving up. Also logs once whether the page can use `tizen.application` (`standalone.pageApis`). If the injector is still gone, `requestServiceRestart()` starts the service with app-control data `ttReattach` (only possible where the page has `tizen.application`); `standalone/service/index.js` `onRequest` then calls `injector.reattachSaved()`, which reconnects to the debug port saved in `tt-debug-port.json` at each debug launch. The reopen toast is the last fallback. |
+| `dnsNotice.js` | Standalone only: while a video makes no progress (watch page, `readyState` < 3, `currentTime` still for 8 s) and the service reports DNS failing, shows a toast saying why (repeats every 60 s), and one when DNS is back. State: `window.__ttDnsState` (injector poll) or `GET /tizentube/dnsState` (proxy path), from `watchDns` in `standalone/service/index.js`. That watch asks getaddrinfo itself (`dns.lookup.__ttSystemLookup`, unpatched; at most 2 out at once), and on failure asks each DNS server directly (`dnsFallback.js` `probeServers`) to log cause `tv` (servers answer, TV resolver stuck, reisxd/TizenTube#702) or `servers` (none answers). Checks every 60 s, every 15 s while failing. `dnsFallback.js` hedges every lookup now; it used to stop after 3 quick answers, which left it off when the 6.5 TV's resolver stopped mid-session (2026-12-09). Logs `dnsNotice.shown` / `dnsNotice.recovered`. |
+| `missedFirstResponse.js` | After a wake reload (which skips the startup Home refetch on purpose), the page's own first response can be parsed before the mod is in place, leaving it unfiltered. The parse hook notes which pages its responses named (`noteResponsePage`); `ui.js` calls `refreshIfFirstResponseMissed` at startup, which refreshes the page in place after 3 s if it never saw its own response. Only for pages a response names (subscriptions, channel, history, library, playlists, playlist); Home cannot be checked. Logs `reload.firstResponseSeen` / `reload.firstResponseMissed`. |
+| `recentSearches.js` | `enableRecentSearches` (default on; ported from upstream #782): keeps the last 20 queries taken from `/youtubei/v1/search` request bodies (XHR and fetch) in localStorage `ytaf-recent-searches`; Settings > Navigation > Recent Searches runs one again via `searchEndpoint`. No colour key (yellow = debug console, blue = speed). |
 | `visualConsole.js` | On-screen debug console (`enableDebugConsole`) — shows version via `../../package.json`, executes commands via `resolveCommand`. |
 
 ## UI map (`mods/ui/*.js`)
@@ -208,6 +242,14 @@ an `unpkg.com` fallback) — **never hardcode `@foxreis/tizentube`** (that's
 upstream's package; several forks that copy-paste from upstream get this
 wrong and end up running unmodified upstream code inside "their" fork).
 
+The CDP path also keeps the last pinned release on the TV
+(`tt-userscript.js`, index.js `writeUserScriptCache`) and injects it when
+the CDN takes longer than 2 s (`KEPT_AFTER_MS`). The service refreshes that
+copy in the background (`refreshKeptUserScript`: 2 min after start, then
+hourly; one registry request, bundle downloaded only on a new version), so a
+release published since the last launch runs on the next one even on the
+slow 5.5 TV.
+
 `standalone/service/`'s own source files (`index.js`, `injector.js`,
 `build-service.js`, `package.json`) are **not** the
 same thing as top-level `service/` (the DIAL service) — the standalone
@@ -230,8 +272,24 @@ build step builds top-level `service/` first because
   `standalone/config.xml` before packaging), or by a `v*.*.*` tag push, or
   manually. Builds `mods/`, `service/`, and `standalone/service/`, then
   signs `standalone/` into a `.wgt` using **Tizen Studio's own CLI**
-  (`tizen build-web` + `tizen package`, via `.github/assets/profiles.xml`)
-  — see "Known unresolved issues", this is mid-troubleshooting.
+  (`tizen build-web` + `tizen package`, via `.github/assets/profiles.xml`).
+  Signing works since 2026-08-02; see "Known issues" for the `-legacy`
+  and one-cert-per-app lessons.
+- **`i18n-check.yml`** — on PRs touching `mods/`: runs
+  `scripts/i18n-check/check-i18n.cjs`, which fails on en/de key or placeholder
+  mismatches and on `t('key')` calls whose key is in neither file. Only en and
+  de are checked. Locally: `node scripts/i18n-check/check-i18n.cjs --en
+  mods/translations/resources/en.json --de mods/translations/resources/de.json --src mods`
+- **`runtime-syntax-check.yml`** — on PRs touching `mods/`, `service/` or
+  `standalone/service/`: builds all three bundles, then compiles (never runs)
+  them with `scripts/runtime-syntax-check/check-syntax.js` under old Node
+  binaries from nodejs.org: Node 4.4.3 for `dist/service.js` and
+  `standalone/service/dist/*` (Tizen 5.5's service runtime), Node 5.12 with
+  `--harmony_rest_parameters` (≈ Chrome 47's V8) for `dist/userScript.js`.
+  `--nolazy` so errors inside function bodies count too. Syntax only — a
+  missing runtime API is not caught. A failure prints the line, column and a
+  snippet of the bundle; fix it in the Babel config or the dependency, not by
+  editing `dist/`.
 - **`codeql.yml`** — security scanning on PRs; check its findings before
   merging anything touching `standalone/service/` (the proxy) or auth-ish
   code — false positives happen (e.g. SSRF flags on the proxy's
@@ -247,7 +305,29 @@ cd standalone/service && npm install && npm run build   # builds dist/index.js
 Revert `dist/*` afterward if you're not intentionally changing it —
 CI owns that file's committed state.
 
-## Known unresolved issues (as of writing)
+## Known issues
+
+What is still open (as of 2026-11-19):
+
+- **Proxy path: YouTube can stop playback.** With Host PC IP set to
+  anything other than `127.0.0.1`, standalone uses the local proxy, and
+  YouTube can answer the proxied traffic with a verification QR code that
+  stops video playback. Not fixable on our side; upstream added the CDP
+  injector to avoid it. Details in "Not resolved — reframed" below.
+- **Host PC IP must stay `127.0.0.1`** for the CDP path and for
+  TizenBrew/TizenBrewInstaller, so `sdb` from a PC cannot connect to the
+  TVs.
+- **Debug launch with no answer (6.5, 2026-12-03).** After an update over a
+  debug session still running from standby, `shell:0 debug` went unanswered
+  on every try, through reinstall and reboot; opening TizenBrew Installer
+  cleared it. `injector.js` now sends `shell:0 kill <appId>` before the next
+  launch after a silent one (`_debugShellSilent`). Untested on a stuck TV:
+  look for `shell:0 kill raw response` in the log next time.
+- **Q-Symphony 5.1 audio** is a deferred feature, see the end of this
+  section.
+
+Everything else in this section is history. Do not reopen it without a
+new on-device log.
 
 > **Read this first (2026-10-03).** Standalone mode is the path the user
 > actually runs: the standalone `.wgt` is installed and in daily use on
@@ -345,7 +425,7 @@ Originally reported 2026-08-02 after the install issue above was fixed:
   success/error, DIAL service `require()` success/error, `uncaughtException`/
   `unhandledRejection`, proxy errors, first `/tv` request received) to a
   hardcoded `DEFAULT_LOG_HOST`/`DEFAULT_LOG_PORT` (currently
-  `192.168.50.57:3030`) — unconditional, no reliance on the page/userscript
+  a PC on the LAN, port `3030`) — unconditional, no reliance on the page/userscript
   ever loading, since the 6.5 crash happens before that point. The
   userscript's existing `logServer.js` also gained a standalone-mode path
   (`POST /tizentube/log` on the local service, which relays to
@@ -390,11 +470,10 @@ Originally reported 2026-08-02 after the install issue above was fixed:
   zero logs, whether `safeRequire`'s per-require logging finally shows
   which one fails there.
 
-  Also found, still unresolved/unconfirmed either way: `app.onRequest is
-  not a function` fires repeatedly every launch (from Tizen's own service
-  runner) but doesn't crash the process — likely benign, since neither
-  our nor upstream's `standalone/service/index.js` implements that
-  handler and upstream still works; and one `Cannot find context with
+  Also found at the time: `app.onRequest is
+  not a function` fired repeatedly every launch (from Tizen's own service
+  runner). Since fixed: `standalone/service/index.js` now exports
+  `onRequest` (also used for the `ttReattach` service restart); and one `Cannot find context with
   specified id` from the CDP injector, a normal context-invalidation race
   that seems to resolve itself once a fresh execution context appears.
   Neither is proven unrelated to the retry-need — worth re-reading the
@@ -751,9 +830,11 @@ Originally reported 2026-08-02 after the install issue above was fixed:
   mode (breaks *already-working* video playback, not just launch) that
   the CDP path doesn't have at all.
 
-  **Net effect: neither path is simply "the answer."** CDP is
-  connection-unreliable (this session's whole investigation, several
-  genuine fixes landed, not fully solved). Proxy connects reliably but
+  **Net effect at the time (2026-08-03): neither path was simply "the
+  answer."** CDP was connection-unreliable (this session's whole
+  investigation, several genuine fixes landed, not fully solved). Since
+  2026-10-03 the CDP path's "works once" failure no longer reproduces —
+  see the top of this section. Proxy connects reliably but
   can silently stop video playback via YouTube's own bot detection,
   which isn't something fixable by patching our own code — it's why
   upstream moved away from it. README.md now documents both failure
@@ -770,10 +851,8 @@ Originally reported 2026-08-02 after the install issue above was fixed:
   SDB-based mechanisms (TizenBrewInstaller needs it to install/update
   packages) — so a TV configured for standalone's proxy path can't use
   those without switching Host PC IP back and forth. A PC-side
-  installer script (`scripts/pc-installer/`, this repo) is being built
-  as a workaround specifically for the install/update case, since SDB
-  installs work the same over network as USB and don't need
-  `127.0.0.1` — see that script's own docs. TizenBrew's own CDP
+  installer script (`scripts/pc-installer/`) was started as a workaround
+  for the install/update case (committed 2026-12-09). TizenBrew's own CDP
   injection has no equivalent workaround; whether it needs one is a
   separate, cross-repo question, not resolved here.
 
@@ -806,7 +885,7 @@ isTypeSupported`/`canPlayType` for AC-3/E-AC-3/AC-4, careful never to claim
 a codec the platform doesn't actually support), a settings toggle with 3
 UA profiles, and a diagnostics panel (~600 lines total). Not yet ported —
 deferred. Of its two reasons the first is now gone: standalone mode runs and
-is in daily use (see the top of "Known unresolved issues"), so it can be
+is in daily use (see the top of "Known issues"), so it can be
 tested. Still open is that the user's hardware is an unconfirmed fit (has
 a Samsung soundbar, not confirmed Q-Symphony-compatible). Ask before
 implementing if this comes back up.
@@ -843,7 +922,8 @@ before assuming one hook is enough.
 `customGuideAction.js` each wrap `JSON.parse`, in that order (set by the import
 order in `userScript.js`). Every wrapper calls through to whatever it captured
 as the original, so they compose — but an early `return` added to any of them
-silently swallows every wrapper installed before it.
+silently swallows every wrapper installed before it. `hdr.js` wraps it too
+(no early return; only touches `streamingData`).
 
 `captionStylePersistence.js` independently wraps `resolveCommand` alongside
 `resolveCommand.js`'s own patch. Same rule applies.
@@ -858,6 +938,18 @@ This was learned the hard way: PR #678 capped helpers at one per visit and
 returned `[]` for the rest, and playlist loading stalled after two batches on
 device. It was reverted in #679. If you change the helper logic, test a long,
 mostly-watched playlist and confirm it still loads past batch 2.
+
+### Playlist auto-load: the TV client cannot resolve `continuationCommand`
+
+`resolveCommand({ continuationCommand })` only logs "Unhandled command." on the
+TV client and returns without throwing, and activating the `<yt-continuation>`
+sentinel loaded nothing in 15 of 26 checked tries. `attemptPlaylistAutoLoad`
+(adblock.js) therefore skips `continuationCommand` for the session after its
+first failure and asks `requestNextPlaylistPage` (playlistBatchCollect.js) to
+fetch the next pages itself with the token. Fetched data cannot be pushed into
+the virtual list, so it reaches the screen through the collector's endings
+(full-list cache + one `SOFT_RELOAD_PAGE`, or injection into the next native
+continuation); the sentinel is only the last fallback.
 
 ### Tizen 5.0 has no usable Polymer element APIs
 

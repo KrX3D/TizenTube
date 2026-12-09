@@ -1,6 +1,6 @@
 import { configRead, configWrite } from '../config.js';
 import { buttonItem, overlayPanelItemListRenderer, showModal } from './ytUI.js';
-import { appendFileOnlyLog } from '../features/hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 import { DEFAULT_ORDER, ENTRY_LABELS } from './longPressMenu.js';
 import { t } from 'i18next';
 

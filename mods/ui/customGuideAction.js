@@ -2,6 +2,11 @@ import { configChangeEmitter, configRead, configWrite } from "../config.js";
 import getCommandExecutor from "./customCommandExecution.js";
 import { GuideEntryRenderer } from "./ytUI.js";
 import { guideEntryKey } from "./guideEntryKey.js";
+// The only import here that is not already part of this file's early load:
+// appendFileOnlyLog comes from utils/log.js, which thirty-odd modules
+// already import, so it is loaded before this regardless of order.
+import { appendFileOnlyLog } from "../utils/log.js";
+import { noteGuideParsed } from "../features/guideFilterGuard.js";
 
 /** Order entries are plain browseId strings or { browseId, title } objects. */
 function orderBrowseId(orderItem) {
@@ -73,6 +78,7 @@ JSON.parse = function () {
 
     try {
         if (r && r.items && Array.isArray(r.items) && r.items[0] && r.items[0].guideSectionRenderer) {
+            noteGuideParsed();
             const firstSection = r.items[0].guideSectionRenderer;
             if (Array.isArray(firstSection.items)) {
                 try {
@@ -89,6 +95,43 @@ JSON.parse = function () {
 
             const disabledSidebarContents = configRead('disabledSidebarContents');
             const disableChannelsOnSidebar = configRead('disableChannelsOnSidebar');
+
+            // The account row that sits above Home and shows one letter of the
+            // account name.
+            //
+            // It is not in items[], which is why hiding it needed asking: the
+            // loop below walks guide.items and this lives in guide.topbar. A
+            // capture of the guide's shape named it exactly:
+            //
+            //   topbar {"guideSectionRenderer":{"items":["[1]",
+            //     {"guideAccountEntryRenderer":{"navigationEndpoint":"…",
+            //       "thumbnail":"…","title":"…","trackingParams":"string"}}]}}
+            //
+            // Only the account entries are taken out, not the section and not
+            // the topbar: something else may be put in there later, and
+            // deleting the container would take that with it. A section left
+            // with no items is left in place for the same reason — the app
+            // renders an empty one without complaint, and it is not this
+            // file's business to decide the topbar should not exist.
+            try {
+                if (configRead('hideAccountOnSidebar')) {
+                    const topSection = r.topbar?.guideSectionRenderer;
+                    if (Array.isArray(topSection?.items)) {
+                        const before = topSection.items.length;
+                        topSection.items = topSection.items.filter(
+                            (item) => !item?.guideAccountEntryRenderer
+                        );
+                        if (topSection.items.length !== before) {
+                            appendFileOnlyLog('sidebar.accountHidden', {
+                                removed: before - topSection.items.length,
+                                left: topSection.items.length,
+                            });
+                        }
+                    }
+                }
+            } catch (accountErr) {
+                console.warn('[customGuideAction] hiding the account row failed:', accountErr);
+            }
             for (let i = 0; i < r.items.length; i++) {
                 try {
                     const section = r.items[i].guideSectionRenderer;
@@ -131,7 +174,13 @@ JSON.parse = function () {
 };
 
 configChangeEmitter.addEventListener('configChange', (e) => {
-    if (e.detail.key === 'disabledSidebarContents' || e.detail.key === 'disableChannelsOnSidebar' || e.detail.key === 'sidebarContentsOrder') {
+    // hideAccountOnSidebar belongs on this list for the same reason as the
+    // other three: the hiding happens while the guide response is parsed, so a
+    // setting changed after that has no effect until a guide arrives. The
+    // others reload one; this one did not, which is why it needed the app
+    // restarted and the others did not.
+    if (e.detail.key === 'disabledSidebarContents' || e.detail.key === 'disableChannelsOnSidebar'
+        || e.detail.key === 'sidebarContentsOrder' || e.detail.key === 'hideAccountOnSidebar') {
         try {
             const commandExecutor = getCommandExecutor();
             if (commandExecutor) {

@@ -1,4 +1,5 @@
-import { appendFileOnlyLog, hideVideo, getPlaylistButtons, injectPlaylistButton } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
+import { hideVideo, getPlaylistButtons, injectPlaylistButton } from './hideWatched.js';
 import { t } from 'i18next';
 
 function _log(label, payload) {

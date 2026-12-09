@@ -1,45 +1,12 @@
 import { configRead, configWrite, configChangeEmitter } from '../config.js';
 import resolveCommand from '../resolveCommand.js';
 import rootPkg from '../../package.json';
-import { sendRemotePayload, isEnabled as isLogServerEnabled } from './logServer.js';
+import { sendRemotePayload, isRelayActive as isLogRelayActive } from './logServer.js';
+import { sendSyslog, isSyslogEnabled } from '../utils/syslog.js';
+import { tvModelForDisplay } from './deviceName.js';
 
 const APP_VERSION_LABEL = 'TizenTube';
 const APP_VERSION = rootPkg.version;
-
-function detectTvModel() {
-  let modelName = null;
-  let modelCode = null;
-
-  try {
-    const h5vccModel = window?.h5vcc?.system?.getDeviceInfo?.()?.modelName;
-    if (h5vccModel) modelName = String(h5vccModel);
-  } catch (_) { }
-
-  try {
-    const webapisModel = window?.webapis?.productinfo?.getModel?.();
-    if (webapisModel) modelName = String(webapisModel);
-  } catch (_) { }
-
-  try {
-    const webapisRealModel = window?.webapis?.productinfo?.getRealModel?.();
-    if (webapisRealModel) modelName = String(webapisRealModel);
-  } catch (_) { }
-
-  try {
-    const maybeCode = window?.webapis?.productinfo?.getModelCode?.();
-    if (maybeCode) modelCode = String(maybeCode);
-  } catch (_) { }
-
-  try {
-    const ua = String(navigator.userAgent || '');
-    const match = ua.match(/\(([^)]*?TV[^)]*?)\)/i);
-    if (!modelName && match?.[1]) modelName = match[1];
-  } catch (_) { }
-
-  if (!modelName && !modelCode) return 'unknown';
-  if (modelName && modelCode) return `${modelName} (${modelCode})`;
-  return modelName || modelCode;
-}
 
 function initVisualConsole() {
   const positions = {
@@ -92,6 +59,9 @@ function initVisualConsole() {
   document.addEventListener('DOMContentLoaded', mount);
 
   let logs = [];
+  // Set while a console line is being handed to syslog, because syslog's own
+  // diagnostics are console lines.
+  let _inSyslogFromConsole = false;
   if (!Array.isArray(window.__ttFileOnlyLogs)) window.__ttFileOnlyLogs = [];
   const original = {
     log: console.log,
@@ -129,19 +99,17 @@ function initVisualConsole() {
   };
 
   const addLog = (type, args) => {
-    // Previously gated entirely on enableDebugConsole/enableDebugLogging —
-    // meaning logServerEnabled (Remote Log Server) alone did nothing for
-    // regular console.* output, even though it's a completely separate
-    // setting. That left two disconnected log pipelines: console.* calls
-    // (visible on-screen, but never reached the PC) and the file-only
-    // stream used for things like parse.begin (reached the PC, but never
-    // shown on-screen) — user-reported confusion: the PC receiver showed
-    // different entries than the visual console. logServerEnabled now
-    // relays this exact same stream, independent of the visual flags below
-    // (which still control only the on-screen accumulation/rendering).
+    // The remote relay gets this same stream, independent of the visual
+    // flags below (which control only the on-screen accumulation/rendering).
     const wantsVisual = !!configRead('enableDebugConsole') || !!configRead('enableDebugLogging');
-    const wantsRemote = isLogServerEnabled();
-    if (!wantsVisual && !wantsRemote) return;
+    // The remote access page open in a browser.
+    const wantsRemote = isLogRelayActive();
+    // Syslog counts as a reason to do this work, which it did not before.
+    // With only syslog switched on, this returned here and every console line
+    // was dropped — one of the two reasons syslog carried less than the log
+    // server did.
+    const wantsSyslog = isSyslogEnabled();
+    if (!wantsVisual && !wantsRemote && !wantsSyslog) return;
 
     const msg = args.map((a) => {
       if (typeof a === 'string') return a;
@@ -169,19 +137,48 @@ function initVisualConsole() {
       }
     }
 
-    if (wantsRemote) {
+    if (wantsRemote || wantsSyslog) {
       const ts = new Date().toISOString();
       const level = type === 'error' ? 'ERROR' : type === 'warn' ? 'WARN' : 'INFO';
-      sendRemotePayload(null, {
-        ts,
-        level,
-        context: 'TizenTube',
-        message: msg,
-        _formatted: `[${ts}] [${level}] [TizenTube] ${msg}`,
-      });
+      if (wantsRemote) {
+        sendRemotePayload(null, {
+          ts,
+          level,
+          context: 'TizenTube',
+          message: msg,
+          _formatted: `[${ts}] [${level}] [TizenTube] ${msg}`,
+        });
+      }
+      // The other reason the two outputs disagreed. appendFileOnlyLog sends to
+      // syslog itself, so everything written through it arrived — but anything
+      // written through console.* only ever reached the log server from here,
+      // and that is a large share of it: every appendVisibleLog line (which
+      // deliberately does not write its own file copy once the console is
+      // captured), every plain console.warn in this fork, and everything
+      // YouTube's own code logs.
+      //
+      // Labelled 'console' so the MSGID says where a line came from, since
+      // these have no label of their own the way appendFileOnlyLog's do.
+      if (wantsSyslog && !_inSyslogFromConsole) {
+        // syslog.js reports its own delivery path through console.info once
+        // per page load, and warns through console.warn when no host is set.
+        // Both land back here, so the guard makes the recursion impossible
+        // rather than relying on their one-shot flags to stop it.
+        _inSyslogFromConsole = true;
+        try {
+          sendSyslog({ ts, level, context: 'TizenTube', label: 'console', message: msg });
+        } catch (_) {
+        } finally {
+          _inSyslogFromConsole = false;
+        }
+      }
     }
   };
 
+  // Anything written through console.* from here on reaches the visual
+  // console, the log file and the log server. appendVisibleLog reads this
+  // so it does not also write its own file copy of the same line.
+  try { window.__ttConsoleCaptured = true; } catch (_) { }
   console.log = (...args) => { original.log.apply(console, args); addLog('log', args); };
   console.info = (...args) => { original.info.apply(console, args); addLog('info', args); };
   console.warn = (...args) => { original.warn.apply(console, args); addLog('warn', args); };
@@ -227,7 +224,7 @@ function initVisualConsole() {
   console.log('[Console] ========================================');
   console.log('[Console] Use TizenTube settings to configure position/height');
   console.log(`[Console] Visual Console ${APP_VERSION_LABEL} v${APP_VERSION}`);
-  console.log(`[Console] TV Model: ${detectTvModel()}`);
+  console.log(`[Console] TV Model: ${tvModelForDisplay()}`);
   console.log(`[Console] User-Agent: ${navigator.userAgent}`);
   console.log('[Console] ========================================');
 

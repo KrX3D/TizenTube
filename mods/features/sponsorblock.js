@@ -1,10 +1,54 @@
 import sha256 from '../tiny-sha256.js';
 import { configRead } from '../config.js';
-import { appendFileOnlyLog } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 import { showToast } from '../ui/ytUI.js';
 import { t } from 'i18next';
+import { isCategoryEnabled } from '../utils/logCategories.js';
 
 // Copied from https://github.com/ajayyy/SponsorBlock/blob/da1a535de784540ee10166a75a3eb8537073838c/src/config.ts#L113-L134
+// Two skips of the same segment closer together than this are a loop rather
+// than a viewer watching it twice.
+const RESKIP_LOOP_MS = 1000;
+
+// And this many skips of one segment is a loop however slowly it cycles. Three
+// leaves room for a viewer who really did seek back twice.
+const MAX_SKIPS_PER_SEGMENT = 3;
+
+// A gap this long before the same segment comes round again is someone going
+// back on purpose, not a loop, so the count starts over.
+const RESKIP_FORGET_MS = 30000;
+
+// How long after a skip to look at where the playhead actually ended up.
+// Long enough for the seek to settle on a slow TV, short enough that a failed
+// skip is corrected before much of the segment has played.
+const SEEK_CHECK_MS = 400;
+
+// Landing this far short of the segment end means the seek did not go where it
+// was told. A tenth of a second is below anything a player rounds by.
+const SEEK_SHORT_TOLERANCE_S = 0.1;
+
+// There is deliberately no retry here, and the reason is worth recording.
+//
+// The first version of this seeked again, further past the end, on the theory
+// that the player was honouring seeks at the nearest earlier keyframe. A
+// capture with every log category on disproved that:
+//
+//   17:24:30  player.heartbeat at 1447  movedSec 1.6  ratio 0.16  stuttering
+//   17:24:40  player.heartbeat at 1448  movedSec 1.5  ratio 0.15  stuttering
+//   17:24:50  player.heartbeat at 1447  movedSec -1.2 stuck true
+//   17:25:00  player.heartbeat at 1448  movedSec 1.6  ratio 0.16  stuttering
+//
+// Thirty seconds, with twenty-four seconds buffered and readyState 4, and the
+// playhead oscillating between 1447 and 1448. The segment starts at 1449.161
+// and the skip asks for 1450.538 thirteen times. The position never goes near
+// either. The seeks are not landing early -- they are not landing at all, on a
+// player that is managing a sixth of real time and getting nowhere.
+//
+// Seeking again on a player in that state is the last thing to do: every
+// currentTime assignment is another seek for something already struggling, and
+// the repeated skipping is a plausible part of why it cannot recover. So one
+// seek is attempted, and if it does not take, this stands down.
+
 const barTypes = {
   sponsor: {
     color: '#00d400',
@@ -55,6 +99,41 @@ const barTypes = {
 
 const sponsorblockAPI = 'https://sponsor.ajay.app/api';
 
+// Several of the lines below sit on the timeupdate path, which fires about
+// four times a second: past the last segment, "No more segments" was printed
+// on every tick, and the on-screen console filled with it. Reported with a
+// capture showing two of them nine milliseconds apart.
+//
+// The information is worth keeping, the repetition is not. Each site says
+// its line when the line CHANGES and stays quiet while it does not, so a
+// state change still prints and a steady state prints once. Keyed per site
+// so one going quiet cannot silence another, and cleared per video.
+const _lastSaid = new Map();
+
+function say(key, ...args) {
+    // Categories are enforced inside appendFileOnlyLog, and this file has
+    // never gone through it — say() writes straight to console.info, so these
+    // lines could not be switched off at all. Asked for: a way to hide them.
+    //
+    // Checked before the line is even built, so a disabled category costs
+    // nothing: no stringify of the segment, no console call, and so nothing
+    // for the console interceptor to ship to syslog and the log server.
+    if (!isCategoryEnabled('sponsorblock')) return;
+    const line = args.map((a) => {
+        if (a === null || a === undefined) return String(a);
+        if (typeof a !== 'object') return String(a);
+        try { return JSON.stringify(a); } catch (e) { return String(a); }
+    }).join(' ');
+    if (_lastSaid.get(key) === line) return;
+    _lastSaid.set(key, line);
+    console.info(line);
+}
+
+/** A new video starts with nothing said, so its first state prints. */
+function forgetWhatWasSaid() {
+    _lastSaid.clear();
+}
+
 class SponsorBlockHandler {
   video = null;
   active = true;
@@ -70,6 +149,10 @@ class SponsorBlockHandler {
   skippableCategories = [];
   manualSkippableCategories = [];
   skippedCategories = new Map();
+  // Segments whose skip could not be made to stick. Letting a second of
+  // self-promotion play is better than seeking through the video looking for a
+  // keyframe that will hold.
+  unskippableSegments = new Set();
 
   constructor(videoID) {
     this.videoID = videoID;
@@ -176,12 +259,12 @@ class SponsorBlockHandler {
 
     this.video = document.querySelector('video');
     if (!this.video) {
-      console.info(this.videoID, 'No video yet...');
+      say('noVideo', this.videoID, 'No video yet...');
       this.attachVideoTimeout = setTimeout(() => this.attachVideo(), 100);
       return;
     }
 
-    console.info(this.videoID, 'Video found, binding...');
+    say('bound', this.videoID, 'Video found, binding...');
     this.video.addEventListener('play', this.scheduleSkipHandler);
     this.video.addEventListener('pause', this.scheduleSkipHandler);
     this.video.addEventListener('timeupdate', this.scheduleSkipHandler);
@@ -190,12 +273,12 @@ class SponsorBlockHandler {
 
   buildOverlay() {
     if (this.segmentsoverlay) {
-      console.info('Overlay already built');
+      say('overlayBuilt', 'Overlay already built');
       return;
     }
 
     if (!this.video || !this.video.duration) {
-      console.info('No video duration yet');
+      say('noDuration', 'No video duration yet');
       return;
     }
 
@@ -203,7 +286,7 @@ class SponsorBlockHandler {
       const videoDuration = this.video.duration;
       const slider = document.querySelector('div[idomkey="slider"]');
       if (!slider) {
-        console.info('[SponsorBlock] buildOverlay: slider not ready yet, retrying...');
+        say('sliderWait', '[SponsorBlock] buildOverlay: slider not ready yet, retrying...');
         this.buildOverlayTimeout = setTimeout(() => this.buildOverlay(), 100);
         return;
       }
@@ -238,7 +321,7 @@ class SponsorBlockHandler {
           elm.style.setProperty('width', `${segment.category === 'poi_highlight' ? 1 : widthPercent}%`, 'important');
           elm.style.setProperty('left', `${leftPercent}%`, 'important');
           elm.style.setProperty('position', 'absolute', 'important');
-          console.info('Generated element', elm, 'from', segment);
+          say('generated', 'Generated element', elm, 'from', segment);
           this.segmentsoverlay.appendChild(elm);
         } catch (segErr) {
           console.warn('[SponsorBlock] Failed to build segment overlay element:', segErr, segment);
@@ -251,7 +334,7 @@ class SponsorBlockHandler {
             if (m.removedNodes) {
               for (const node of m.removedNodes) {
                 if (node === this.segmentsoverlay) {
-                  console.info('bringing back segments overlay');
+                  say('overlayBack', 'bringing back segments overlay');
                   this.slider.appendChild(this.segmentsoverlay);
                 }
               }
@@ -296,12 +379,12 @@ class SponsorBlockHandler {
     this.nextSkipTimeout = null;
 
     if (!this.active) {
-      console.info(this.videoID, 'No longer active, ignoring...');
+      say('inactive', this.videoID, 'No longer active, ignoring...');
       return;
     }
 
     if (!this.video || this.video.paused) {
-      console.info(this.videoID, 'Currently paused or no video, ignoring...');
+      say('paused', this.videoID, 'Currently paused or no video, ignoring...');
       return;
     }
 
@@ -313,22 +396,43 @@ class SponsorBlockHandler {
     nextSegments.sort((s1, s2) => s1.segment[0] - s2.segment[0]);
 
     if (!nextSegments.length) {
-      console.info(this.videoID, 'No more segments');
+      say('noMore', this.videoID, 'No more segments');
       return;
     }
 
     const [segment] = nextSegments;
     const [start, end] = segment.segment;
-    console.info(this.videoID, 'Scheduling skip of', segment, 'in', start - this.video.currentTime);
+    // No countdown in this line, and that is the whole point of the change.
+    //
+    // say() prints only when its line CHANGES, which is why "No more segments"
+    // appears once in a capture rather than four times a second. This line
+    // ended with start - currentTime, a number that is different on every
+    // tick, so it never matched the previous line and never deduped: 7302 of
+    // them in one capture, a quarter of every line in the file, four a second
+    // for as long as a segment lay ahead.
+    //
+    // That was the SponsorBlock freeze. Before log sends were moved off the
+    // caller's thread each line cost this TV 180-300ms, so four a second was
+    // most of a second in every second, spent on a line saying the same thing
+    // as the one before it.
+    //
+    // The segment is still named, which is the information worth having. How
+    // long until it starts is derivable from it and the position, and was
+    // never worth four lines a second.
+    say('scheduling', this.videoID, 'Scheduling skip of', segment);
 
     this.nextSkipTimeout = setTimeout(() => {
       try {
         if (!this.video || this.video.paused) {
-          console.info(this.videoID, 'Currently paused, ignoring...');
+          say('pausedAtSkip', this.videoID, 'Currently paused, ignoring...');
+          return;
+        }
+        if (this.unskippableSegments.has(segment.UUID)) {
+          say('seekWontHold', this.videoID, 'Skipping this one does not hold, leaving it', segment);
           return;
         }
         if (!this.skippableCategories.includes(segment.category)) {
-          console.info(this.videoID, 'Segment', segment.category, 'is not skippable, ignoring...');
+          say('notSkippable', this.videoID, 'Segment', segment.category, 'is not skippable, ignoring...');
           return;
         }
 
@@ -338,11 +442,35 @@ class SponsorBlockHandler {
         if (!this.manualSkippableCategories.includes(segment.category)) {
           const wasSkippedBefore = this.skippedCategories.get(segment.UUID);
           if (wasSkippedBefore) {
-            wasSkippedBefore.count++;
+            // Measured from the PREVIOUS skip, not the first one.
+            //
+            // The old test was lastSkipped - firstSkipped < 1000, and
+            // firstSkipped never changes. So one second after a segment was
+            // first skipped that test is false and stays false for the rest of
+            // the video: the guard disarmed itself permanently, and any loop
+            // slower than a second ran unchecked. Reported on the 5.0 TV as a
+            // segment being skipped, coming back, and being skipped again
+            // without end.
+            //
+            // Counting from the previous skip catches a loop at any speed, and
+            // the count cap below catches one that paces itself just under the
+            // threshold.
+            const sinceLast = Date.now() - (Number(wasSkippedBefore.lastSkipped) || 0);
+            if (sinceLast > RESKIP_FORGET_MS) {
+              // Long enough that this is a viewer going back to watch it on
+              // purpose rather than a loop. Start counting again, and allow a
+              // fresh toast if it does turn into one.
+              wasSkippedBefore.count = 1;
+              wasSkippedBefore.hasShownToast = false;
+            } else {
+              wasSkippedBefore.count++;
+            }
             wasSkippedBefore.lastSkipped = Date.now();
             this.skippedCategories.set(segment.UUID, wasSkippedBefore);
 
-            if (wasSkippedBefore.lastSkipped - wasSkippedBefore.firstSkipped < 1000) {
+            const looping = sinceLast < RESKIP_LOOP_MS
+              || wasSkippedBefore.count > MAX_SKIPS_PER_SEGMENT;
+            if (looping) {
               if (!wasSkippedBefore.hasShownToast) {
                 if (configRead('enableSponsorBlockToasts')) {
                   showToast('SponsorBlock', t('sponsorblock.toasts.notSkipping', { segment: skipName, count: wasSkippedBefore.count }));
@@ -350,6 +478,21 @@ class SponsorBlockHandler {
                 wasSkippedBefore.hasShownToast = true;
                 this.skippedCategories.set(segment.UUID, wasSkippedBefore);
               }
+              // What a capture needs to say WHY the playhead came back: how
+              // long the cycle took, and where it resumed from. A position
+              // back at the segment's start means something restored it --
+              // the player being rebuilt is the candidate on this TV, which
+              // unwedge.playerReplaced reports separately. A position at the
+              // segment's end means the seek landed and was undone.
+              appendFileOnlyLog('sponsorblock.skipLoop', {
+                category: skipName,
+                start: segment.segment?.[0] ?? null,
+                end,
+                count: wasSkippedBefore.count,
+                sinceLastMs: sinceLast,
+                at: Math.round((Number(this.video.currentTime) || 0) * 10) / 10,
+                videoId: this.videoID || null,
+              });
               return;
             }
           } else {
@@ -370,11 +513,7 @@ class SponsorBlockHandler {
             end,
             videoId: this.videoID || null,
           });
-          if (this.video.duration - end < 1) {
-            this.video.currentTime = end - 1;
-          } else {
-            this.video.currentTime = end;
-          }
+          this.seekPast(segment, end);
           this.scheduleSkip();
         }
       } catch (skipErr) {
@@ -383,8 +522,56 @@ class SponsorBlockHandler {
     }, (start - this.video.currentTime) * 1000 / (this.video.playbackRate || 1));
   }
 
+  /**
+   * Put the playhead past a segment, and check that it went there.
+   *
+   * Setting currentTime is a request, not an instruction: this TV honours it
+   * by seeking to the nearest keyframe at or before the time asked for, which
+   * on a short segment lands before the segment even starts. Nothing in the
+   * media API reports that, so the only way to know is to look afterwards.
+   */
+  seekPast(segment, end) {
+    const duration = Number(this.video.duration) || 0;
+    let target = end;
+    // Never ask for the last second: seeking to the very end finishes the
+    // video instead of skipping within it.
+    if (duration > 0 && duration - target < 1) target = duration - 1;
+    if (!(target > 0)) return;
+    const before = Number(this.video.currentTime) || 0;
+    try {
+      this.video.currentTime = target;
+    } catch (_) {
+      return;
+    }
+
+    setTimeout(() => {
+      try {
+        if (!this.active || !this.video || this.video.paused) return;
+        const at = Number(this.video.currentTime) || 0;
+        // Landed past the end, which is all that was being asked for.
+        if (at >= end - SEEK_SHORT_TOLERANCE_S) return;
+
+        // Everything needed to tell the two explanations apart. A landing
+        // that is short but ahead of where the playhead was means the player
+        // honoured the seek at an earlier point; a landing that has not moved
+        // at all means it ignored the seek, which is what the 6 November
+        // capture shows.
+        this.unskippableSegments.add(segment.UUID);
+        appendFileOnlyLog('sponsorblock.seekIgnored', {
+          requested: Math.round(target * 100) / 100,
+          landed: Math.round(at * 100) / 100,
+          wasAt: Math.round(before * 100) / 100,
+          movedSec: Math.round((at - before) * 100) / 100,
+          shortOfStartSec: Math.round((segment.segment[0] - at) * 100) / 100,
+          videoId: this.videoID || null,
+        });
+      } catch (_) { }
+    }, SEEK_CHECK_MS);
+  }
+
   destroy() {
     console.info(this.videoID, 'Destroying');
+    forgetWhatWasSaid();
     this.active = false;
 
     if (this.nextSkipTimeout)    { clearTimeout(this.nextSkipTimeout); this.nextSkipTimeout = null; }
@@ -406,6 +593,7 @@ class SponsorBlockHandler {
     }
 
     this.skippedCategories.clear();
+    this.unskippableSegments.clear();
   }
 }
 
@@ -422,8 +610,11 @@ window.addEventListener(
   () => {
     try {
       const newURL = new URL(location.hash.substring(1), location.href);
-      // A hack, but it works, so...
-      const videoID = newURL.search.replace('?v=', '').split('&')[0];
+      // Only the watch page names a video. Reading any page's query as one
+      // turned every browse page into a lookup: "?c=FEhistory" went to the
+      // SponsorBlock API and replaced the handler of the video before it.
+      const match = newURL.pathname === '/watch' ? /[?&]v=([^&#]+)/.exec(newURL.search) : null;
+      const videoID = match ? match[1] : '';
       const needsReload =
         videoID &&
         (!window.sponsorblock || window.sponsorblock.videoID != videoID);

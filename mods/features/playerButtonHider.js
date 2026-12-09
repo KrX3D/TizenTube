@@ -1,5 +1,5 @@
 import { configRead } from '../config.js';
-import { appendFileOnlyLog } from './hideWatched.js';
+import { appendFileOnlyLog, appendVisibleLog } from '../utils/log.js';
 
 /**
  * playerButtonHider.js — drop buttons from the action row under the player.
@@ -53,12 +53,16 @@ const BUTTONS = [
         match: [/^SUBSCRIBE/i, /^UNSUBSCRIBE/i, /^subscribeCommand$/i],
     },
     {
-        key: 'hidePlayerLikeButton', name: 'like',
-        match: [/^LIKE$/, /^LIKE_/, /^likeEndpoint:LIKE$/],
-    },
-    {
-        key: 'hidePlayerDislikeButton', name: 'dislike',
-        match: [/^DISLIKE/, /^likeEndpoint:DISLIKE$/],
+        // Both thumbs, under one setting. Tested on Tizen 5.5 and 6.5: the
+        // renderer's own hideDislikeButton flag is ignored by the app, so the
+        // thumbs down half cannot be hidden on its own either, and there is
+        // nothing left to offer but both or neither. Every thumbs shape a
+        // build might send is matched here, so one setting covers all of them.
+        key: 'hidePlayerThumbsButtons', name: 'thumbs',
+        // The two keys this setting replaced. A TV upgraded from a build that
+        // had them keeps hiding the thumbs without being re-toggled.
+        alsoKeys: ['hidePlayerLikeButton', 'hidePlayerDislikeButton'],
+        match: [/^LIKE$/, /^LIKE_/, /^DISLIKE/, /^likeEndpoint:/],
     },
     {
         key: 'hidePlayerSaveButton', name: 'save',
@@ -161,27 +165,6 @@ function enabled(key) {
     }
 }
 
-/**
- * True when the name covers thumbs up and thumbs down together.
- *
- * Two shapes mean that. A name holding both words, which is the obvious one:
- * DISLIKE contains LIKE, so the dislikes come out of the name first and a LIKE
- * left over is a second, separate button. And LIKE_BUTTON, which is not
- * obvious at all — it is the name the app gives the ONE button that draws both
- * thumbs, and there is no separate dislike type at all. siriusvoid's fork
- * labels that single type 'Hide Like and Dislike Buttons', which is how it
- * came to light here.
- *
- * Getting this wrong is not cosmetic: before, hiding the thumbs up alone
- * matched LIKE_BUTTON and took the thumbs down away with it.
- */
-function isCombinedLike(name) {
-    if (!name) return false;
-    if (/^LIKE_BUTTON/i.test(name)) return true;
-    if (name.indexOf('DISLIKE') === -1) return false;
-    return name.split('DISLIKE').join('').indexOf('LIKE') !== -1;
-}
-
 /** Which setting hides this button, or null to keep it. */
 function hiddenReason(item) {
     const signals = signalsOf(item);
@@ -190,16 +173,8 @@ function hiddenReason(item) {
     // Ours, and it starts with the same letters as the membership button.
     for (const signal of signals) if (signal.indexOf('SPONSORBLOCK') === 0) return null;
 
-    // Some builds send one segmented button for both thumbs. Removing it on
-    // "hide thumbs up" alone would take the thumbs down with it, which is not
-    // what was asked for, so it goes only when both are hidden.
-    for (const signal of signals) {
-        if (!isCombinedLike(signal)) continue;
-        return enabled('hidePlayerLikeButton') && enabled('hidePlayerDislikeButton') ? 'likeDislike' : null;
-    }
-
     for (const button of BUTTONS) {
-        if (!enabled(button.key)) continue;
+        if (!buttonEnabled(button)) continue;
         for (const pattern of button.match) {
             for (const signal of signals) if (pattern.test(signal)) return button.name;
         }
@@ -207,19 +182,72 @@ function hiddenReason(item) {
     return null;
 }
 
-/** True when at least one of the five is hidden, so nothing is wrapped for nothing. */
+/** True when at least one button is hidden, so nothing is wrapped for nothing. */
 export function anyPlayerButtonHidden() {
-    for (const button of BUTTONS) if (enabled(button.key)) return true;
+    for (const button of BUTTONS) if (buttonEnabled(button)) return true;
     return false;
 }
 
 const seenShapes = [];
+/** True when this button is to be hidden, by its own key or a retired one. */
+function buttonEnabled(button) {
+    if (enabled(button.key)) return true;
+    for (const key of button.alsoKeys || []) if (enabled(key)) return true;
+    return false;
+}
+
+const seenHolders = [];
+
+/**
+ * Where the player's button row actually is, on this build.
+ *
+ * Added when it looked like the row was not being found at all. A capture
+ * showed the opposite — transportControls holds skipPreviousButton,
+ * skipNextButton and the three starred lists promotedActions[4],
+ * engagementActions[4] and settingActions[11], all of which this filters — so
+ * it stays as the one line that tells a missing row apart from a button that
+ * was found and kept, and it has to be written unconditionally to do that.
+ *
+ * Key names only, one level, plus which keys held something that looked like a
+ * list of buttons. Recorded once per distinct shape.
+ */
+function noteHolders(response, holders) {
+    try {
+        // Only for a response that carries a player at all, or this would fire
+        // for every browse payload.
+        if (!response || typeof response !== 'object') return;
+        if (!response.transportControls && !response.playerOverlays) return;
+
+        const seen = {};
+        for (const [name, holder] of holders) {
+            if (!holder || typeof holder !== 'object') {
+                seen[name] = holder === undefined ? 'absent' : typeof holder;
+                continue;
+            }
+            const lists = [];
+            const keys = [];
+            for (const key of Object.keys(holder)) {
+                keys.push(key);
+                if (Array.isArray(holder[key])) {
+                    lists.push(key + '[' + holder[key].length + ']' + (looksLikeButtonList(holder[key]) ? '*' : ''));
+                }
+            }
+            seen[name] = { keys: keys.slice(0, 24), lists };
+        }
+        const shape = JSON.stringify(seen);
+        if (seenHolders.indexOf(shape) !== -1 || seenHolders.length >= 4) return;
+        seenHolders.push(shape);
+        // A starred list is one this code would filter; no star means the
+        // buttons are somewhere this does not look.
+        appendVisibleLog('player.rowShape', { seen });
+    } catch (e) { }
+}
 
 function noteShape(items, group) {
     const shape = items.map((item) => signalsOf(item).join('+') || '?').join(' | ');
     if (!shape || seenShapes.indexOf(shape) !== -1) return;
     seenShapes.push(shape);
-    appendFileOnlyLog('player.buttonTypes', { source: group, items: shape });
+    appendVisibleLog('player.buttonTypes', { source: group, items: shape });
 }
 
 /**
@@ -282,6 +310,7 @@ export function filterPlayerButtonsInResponse(response) {
             ['transportControls', response?.transportControls?.transportControlsRenderer],
             ['playerOverlay', response?.playerOverlays?.playerOverlayRenderer],
         ];
+        noteHolders(response, holders);
         for (const [name, holder] of holders) {
             if (!holder || typeof holder !== 'object') continue;
             for (const key of Object.keys(holder)) {

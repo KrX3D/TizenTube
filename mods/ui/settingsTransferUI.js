@@ -1,5 +1,5 @@
 import { buttonItem, overlayPanelItemListRenderer, showModal, showToast } from './ytUI.js';
-import { appendFileOnlyLog } from '../features/hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 import {
     buildPayload, diffAgainstLocal, applyRows, hasUndo, undoImport
 } from '../features/settingsTransfer.js';

@@ -91,16 +91,51 @@
  * the URL still matches; stale prefetch from another playlist is discarded.
  * Global state is also cleared on every navigation so a fresh collect starts.
  *
- * Only active when enablePlaylistBatchCollect is true — opt-in, default:
- * false (config.js). Settings → User Interface Settings → Playlist Batch
- * Load → "Load All at Once".
+ * When this runs
+ * ───────────────
+ * It used to be opt-in, behind two switches of its own, because collecting a
+ * whole playlist in the background needed proving on-device before it could be
+ * trusted. It is proven, and the switches are gone.
+ *
+ * What is left is the only question that was ever worth asking: is anything
+ * going to be filtered out of this playlist? Collecting every batch exists so
+ * that hiding watched videos can see the whole list rather than the first page,
+ * so if watched videos are not being hidden here, the fetching has no purpose
+ * and must not happen. batchCollectActive() is that test, and it reads the
+ * hide-watched options the user has already set — the master switch, whether
+ * 'playlist' is among the pages, and whether this particular playlist is one of
+ * their exemptions.
  */
 
-import { appendFileOnlyLog, getItemVideoId } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
+import { getItemVideoId } from '../utils/tileItem.js';
 import { configRead } from '../config.js';
+import { isPlaylistExempt, currentPlaylistId } from './hideWatchedExemptions.js';
 
 function _log(label, payload) {
   try { appendFileOnlyLog(label, payload); } catch (_) {}
+}
+
+/**
+ * Whether collecting the rest of this playlist would achieve anything.
+ *
+ * True only when hiding watched videos is on, playlists are among the pages it
+ * applies to, and this playlist is not one of the user's exemptions. Anything
+ * else means nothing would be filtered, so the background fetching is pure
+ * cost and is skipped.
+ *
+ * Read fresh on every gate rather than cached: all three inputs are live
+ * settings, and the playlist id changes under us as the user navigates.
+ */
+export function batchCollectActive() {
+  try {
+    if (configRead('enableHideWatchedVideos') !== true) return false;
+    const pages = configRead('hideWatchedVideosPages');
+    if (!Array.isArray(pages) || pages.indexOf('playlist') === -1) return false;
+    return !isPlaylistExempt(currentPlaylistId());
+  } catch (_) {
+    return false;
+  }
 }
 
 // ── Save native implementations BEFORE adblock.js patches them ───────────────
@@ -165,6 +200,43 @@ window.addEventListener('popstate',   _clearState);
 function _isBrowseUrl(url) {
   try { return String(url).includes('/youtubei/v1/browse'); }
   catch (_) { return false; }
+}
+
+// ── Unfiltered browse fetch ───────────────────────────────────────────────────
+// For callers that need a page as YouTube sends it. Going through the
+// InnerTube client runs the response through adblock.js's JSON.parse hook,
+// which removes watched videos and hidden channels: the Subscriptions channel
+// picker then saw 3 of ~60 videos on the 5.0 TV and none on the 6.5 TV.
+// Uses the same captured context/headers and saved parse as _collectAll.
+let _rawFetchActive = false;
+
+/** Resolves to the parsed, unfiltered response, or null when it cannot be fetched. */
+export function fetchBrowseRaw(payload) {
+  if (!_lastBrowseContext || !_lastBrowseUrl || !_nativeFetch) return Promise.resolve(null);
+  const opts = {
+    method: 'POST',
+    headers: Object.assign({ 'content-type': 'application/json' }, _lastBrowseHeaders || {}),
+    body: JSON.stringify(Object.assign({ context: _lastBrowseContext }, payload)),
+    credentials: 'include',
+    mode: 'cors',
+  };
+  let request;
+  // The fetch polyfill sends its XHR synchronously; the flag keeps the send
+  // hook below from treating it as one of YouTube's own requests.
+  _rawFetchActive = true;
+  try { request = _nativeFetch(_lastBrowseUrl, opts); }
+  catch (err) { request = Promise.reject(err); }
+  finally { _rawFetchActive = false; }
+  return request
+    .then(res => res.text())
+    .then((text) => {
+      const data = _nativeJSONParse(text);
+      return data && typeof data === 'object' && !data.error ? data : null;
+    })
+    .catch((err) => {
+      _log('browseRaw.failed', { err: String(err?.message || err) });
+      return null;
+    });
 }
 
 // ── Request body parsing ──────────────────────────────────────────────────────
@@ -238,8 +310,15 @@ function _triggerReveal(reason) {
 // IMPORTANT: uses _nativeJSONParse (not patched JSON.parse) so watched items
 // are NOT filtered out during collection — we need the raw batch data.
 
+// A runaway guard, not a preference. The loop below stops as soon as a
+// response carries no continuation token, which is what ends it for every real
+// playlist; this only bounds the pathological case. At roughly fifteen videos
+// per batch it allows about 7500, well past anything a playlist page holds, so
+// in practice it means "all of it".
+const MAX_BATCHES = 500;
+
 async function _collectAll(url, plc, context, headers) {
-  const MAX = Math.max(1, Math.min(500, Number(configRead('playlistBatchCollectMaxBatches') || 50)));
+  const MAX = MAX_BATCHES;
 
   if (!context || !_nativeFetch) return null;
 
@@ -600,7 +679,7 @@ function maybeReloadForFullPlaylist(key) {
 // continuation token the playlist is complete, and the reload can happen
 // immediately instead of waiting for a redundant re-download.
 export function noteContinuationBatch(key, contents, continuations) {
-  if (!configRead('enablePlaylistBatchCollect')) return;
+  if (!batchCollectActive()) return;
   if (!Array.isArray(contents) || !contents.length) return;
   if (getCachedFullPlaylist(key)) return; // already complete; this is the reloaded pass
 
@@ -689,7 +768,7 @@ export function noteContinuationBatch(key, contents, continuations) {
 const NATIVE_SETTLE_MS = 700;
 
 export function scheduleCollectAfterNativeSettles(continuations, reason) {
-  if (!configRead('enablePlaylistBatchCollect')) return;
+  if (!batchCollectActive()) return;
   if (window.__ttPrefetchStarted || window.__ttPrefetchedBatch) return;
 
   const key = playlistKeyFromHash();
@@ -713,8 +792,51 @@ export function scheduleCollectAfterNativeSettles(continuations, reason) {
   }, NATIVE_SETTLE_MS);
 }
 
-function autoStartCollect(continuations, seedContents) {
-  if (!configRead('enablePlaylistBatchCollect')) return;
+// Direct "load more" for adblock.js's playlist auto-load.
+//
+// The TV client has no handler for continuationCommand in resolveCommand
+// ("Unhandled command."), and activating the <yt-continuation> sentinel loaded
+// nothing in 15 of 26 checked tries. This asks YouTube for the next page
+// ourselves, with the stored continuation token and the context/headers
+// captured from the page's own browse request — the same request _collectAll
+// already makes. Data fetched this way cannot be pushed into YouTube's virtual
+// list directly, so the run goes through the collector's normal endings: a
+// complete playlist is cached and the page reloaded once with all of it; a
+// partial one is injected into the next native continuation.
+//
+// Called with force=true because auto-load only fires when filtering emptied a
+// batch, so there is something to load even when hide-watched (the collector's
+// own gate) is not what emptied it.
+//
+// Returns what happened, so the caller knows whether to fall back:
+//   'started'        a fetch run is now going
+//   'running'        one was already going — nothing to add
+//   'settle_pending' the collector starts by itself within NATIVE_SETTLE_MS
+//   'complete'       this page already holds the whole playlist
+//   'prefetch_ready' data is waiting for a native continuation to carry it
+//   'no_context' | 'no_token'  cannot fetch; caller falls back
+export function requestNextPlaylistPage(token, reason) {
+  if (window.__ttPrefetchStarted) return 'running';
+  if (window.__ttNativeSettleTimer) return 'settle_pending';
+  const key = playlistKeyFromHash();
+  if (window.__ttServedFromCache === key) return 'complete';
+  if (window.__ttPrefetchedBatch) return 'prefetch_ready';
+  if (!_lastBrowseContext || !_lastBrowseUrl || !_nativeFetch) return 'no_context';
+  if (!token || typeof token !== 'string') return 'no_token';
+
+  // Seed with what YouTube itself delivered since the initial page, so a
+  // complete run can be cached from item 1. Only filled while hide-watched is
+  // active; otherwise storeFullPlaylist's floor check refuses a short list and
+  // the run ends as a prefetch instead.
+  const acc = window.__ttContinuationAcc;
+  const seed = (acc && acc.key === key && Array.isArray(acc.contents)) ? acc.contents : [];
+  _log('playlist.auto_load.direct_fetch', { reason, seeded: seed.length, tokenLen: token.length });
+  autoStartCollect([{ nextContinuationData: { continuation: token } }], seed, true);
+  return window.__ttPrefetchStarted ? 'started' : 'no_context';
+}
+
+function autoStartCollect(continuations, seedContents, force = false) {
+  if (!force && !batchCollectActive()) return;
   if (window.__ttPrefetchStarted || window.__ttPrefetchedBatch) return;
 
   if (!_lastBrowseContext || !_lastBrowseUrl) {
@@ -806,7 +928,7 @@ if (typeof XMLHttpRequest !== 'undefined') {
     const url = this.__ttUrl;
 
     // Fast path: not a browse URL
-    if (!_isBrowseUrl(url)) return _origXHRSend.apply(this, arguments);
+    if (!_isBrowseUrl(url) || _rawFetchActive) return _origXHRSend.apply(this, arguments);
 
     // If background collect is running, let ALL XHRs through unchanged.
     // This covers _collectAll sub-requests (via _nativeFetch/polyfill) AND
@@ -842,8 +964,7 @@ if (typeof XMLHttpRequest !== 'undefined') {
       return _origXHRSend.apply(this, arguments);
     }
 
-    // Feature flag
-    if (!configRead('enablePlaylistBatchCollect')) return _origXHRSend.apply(this, arguments);
+    if (!batchCollectActive()) return _origXHRSend.apply(this, arguments);
 
     // Prefetch data already ready — let real XHR through; JSON.parse injection
     // in adblock.js will consume __ttPrefetchedBatch on the next response.
@@ -1020,7 +1141,7 @@ if (_nativeFetch) {
       _lastBrowseHeaders = optHeaders;
     }
     if (!reqBody?.continuation || !reqBody?.context) return _nativeFetch(url, options);
-    if (!configRead('enablePlaylistBatchCollect'))   return _nativeFetch(url, options);
+    if (!batchCollectActive()) return _nativeFetch(url, options);
 
     // Let the real fetch through immediately.
     const response = await _nativeFetch(url, options);

@@ -1,113 +1,9 @@
 import { configRead } from '../config.js';
-import { lockupVideoId, lockupWatchPercent } from './lockupViewModel.js';
-import { sendSyslog } from './syslog.js';
+import { lockupVideoId, lockupWatchPercent } from '../utils/lockupViewModel.js';
 import { noteProgressChanged } from './watchProgressStore.js';
-import { isCategoryEnabled, applyVerbosity } from './logCategories.js';
-
-// ── Logging ───────────────────────────────────────────────────────────────────
-
-export function appendFileOnlyLog(label, payload) {
-  // Previously gated on enableDebugLogging alone, so entries never got
-  // created (and thus never relayed) unless that was also turned on —
-  // confirmed by user report: logServerEnabled alone wasn't enough to get
-  // these onto the PC log receiver, needing enableDebugLogging too, even
-  // though these never show in the on-screen visual console either way.
-  // logServerEnabled alone is now sufficient for the PC relay path.
-  // Categories only ever come into play while something is actually consuming
-  // logs. The sinks are the visual console (which reads __ttFileOnlyLogs for
-  // its downloadable file), background logging, the log server, and syslog —
-  // with none of them on, nothing is recorded at all and the category list is
-  // irrelevant.
-  const anySinkEnabled = configRead('enableDebugConsole')
-    || configRead('enableDebugLogging')
-    || configRead('logServerEnabled')
-    || configRead('syslogEnabled');
-  if (!anySinkEnabled) return;
-  // Filtering happens before the entry is built, so a disabled category costs
-  // nothing — no JSON.stringify, no queue entry, and no work for
-  // logServer.js's once-a-second in-page serialize.
-  if (!isCategoryEnabled(label)) return;
-  if (!Array.isArray(window.__ttFileOnlyLogs)) window.__ttFileOnlyLogs = [];
-  let msg = '';
-  try { msg = JSON.stringify(applyVerbosity(payload)); } catch { msg = String(payload); }
-  // syslog taps the same choke point rather than logServer.js's array hook, so
-  // the two outputs stay fully independent — either can be on without the
-  // other, and a dead syslog target cannot stop the log server relaying. Sent
-  // after the verbosity pass so both outputs carry the same text.
-  try { sendSyslog({ ts: new Date().toISOString(), level: 'INFO', context: 'TizenTube', label, message: `${label} ${msg}` }); } catch (_) { }
-  // No longer truncated here — logServer.js's sendRemotePayload now splits
-  // long messages into multiple sent parts instead of the previous cutoff
-  // silently discarding everything past 500 chars. This array also feeds
-  // the downloadable log file (downloadTizenTubeLogs()), which has no
-  // reason to lose content either.
-  window.__ttFileOnlyLogs.push(`[${new Date().toISOString()}] [TT_ADBLOCK_FILE] ${label} ${msg}`);
-  if (window.__ttFileOnlyLogs.length > 5000) window.__ttFileOnlyLogs.shift();
-}
-
-// ── Page detection ────────────────────────────────────────────────────────────
-
-function browseIdToPage(id) {
-  const b = String(id || '').toLowerCase();
-  if (b.includes('fesubscription')) return 'subscriptions';
-  if (b.startsWith('uc')) return 'channel';
-  if (b === 'fehistory') return 'history';
-  if (b === 'felibrary') return 'library';
-  if (b === 'feplaylist_aggregation') return 'playlists';
-  if (b === 'femy_youtube' || b === 'vlwl' || b === 'vlll' || b.startsWith('vlpl')) return 'playlist';
-  return null;
-}
-
-export const detectPageFromBrowseId = browseIdToPage;
-
-export function detectCurrentPage() {
-  try {
-    const hash = location.hash ? location.hash.substring(1) : '';
-    const cParam = (
-      hash.match(/(?:^|[?&])c=([^&]+)/i)?.[1] ||
-      location.search.match(/(?:^|[?&])c=([^&]+)/i)?.[1] || ''
-    ).toLowerCase();
-    if (hash.startsWith('/watch')) return 'watch';
-    if (hash.startsWith('/channel/') || hash.startsWith('/c/') || hash.startsWith('/@')) return 'channel';
-    const fromC = browseIdToPage(cParam);
-    if (fromC) return fromC;
-    return hash === '/' ? 'home'
-      : hash.startsWith('/search') ? 'search'
-      : (hash.split('?')[1]?.split('&')[0]?.split('=')[1] || 'home').replace('FE', '').replace('topics_', '');
-  } catch {
-    return 'home';
-  }
-}
-
-export function detectPageFromResponse(response) {
-  try {
-    if (response?.contents?.singleColumnWatchNextResults) return 'watch';
-    for (const entry of response?.responseContext?.serviceTrackingParams || []) {
-      for (const param of entry?.params || []) {
-        if (param?.key === 'browse_id') {
-          const page = browseIdToPage(param.value);
-          if (page) return page;
-        }
-      }
-    }
-    const targetId = String(response?.contents?.tvBrowseRenderer?.targetId || '').toLowerCase();
-    if (targetId.startsWith('browse-feed')) {
-      const page = browseIdToPage(targetId.replace('browse-feed', ''));
-      if (page) return page;
-    }
-    return browseIdToPage(response?.currentVideoEndpoint?.watchEndpoint?.browseEndpoint?.browseId);
-  } catch {
-    return null;
-  }
-}
-
-export function detectAndStorePage(pageName, source = 'unknown') {
-  if (pageName) {
-    const prev = window.__ttLastDetectedPage;
-    window.__ttLastDetectedPage = pageName;
-    if (prev !== pageName) appendFileOnlyLog('page.store', { source, previous: prev, next: pageName });
-  }
-  return pageName;
-}
+import { sortByAge, feedFrontier, readyCount } from './subscriptionAgeSort.js';
+import { appendFileOnlyLog } from '../utils/log.js';
+import { detectCurrentPage, detectAndStorePage } from '../utils/page.js';
 
 if (!window.__ttHideWatchedLocationTrackingInit) {
   window.__ttHideWatchedLocationTrackingInit = true;
@@ -126,6 +22,58 @@ if (!window.__ttHideWatchedLocationTrackingInit) {
 }
 
 // ── Watch progress extraction ─────────────────────────────────────────────────
+
+// Shapes of tiles already reported as carrying no progress, so a shelf of
+// thirty identical ones reports once. Capped, because the signature includes
+// key names from the response and a long session should not grow it without
+// bound.
+const _noProgressShapes = new Set();
+const MAX_NO_PROGRESS_SHAPES = 25;
+
+/**
+ * What a tile with no readable progress actually carries.
+ *
+ * Reported: watched videos are still shown on the subscriptions page. The
+ * summary says the filter ran and did its job — 34 tiles removed across 20
+ * calls — and that 33 more came back with nothing to judge them by. Those are
+ * the ones still on screen, and the question is whether YouTube said nothing
+ * or said it somewhere this does not look.
+ *
+ * Only the key names are logged, never the values: enough to name a field
+ * worth reading, and nothing that describes what was watched.
+ */
+function noteNoProgressShape(item, pageName) {
+  try {
+    const tile = item && item.tileRenderer;
+    if (!tile) return;
+    const overlays = (tile.header && tile.header.tileHeaderRenderer && tile.header.tileHeaderRenderer.thumbnailOverlays)
+      || tile.thumbnailOverlays || [];
+    const overlayKeys = [];
+    for (let i = 0; i < overlays.length; i++) {
+      const name = Object.keys(overlays[i] || {})[0];
+      if (name && overlayKeys.indexOf(name) === -1) overlayKeys.push(name);
+    }
+    const badgeStyles = [];
+    const badges = tile.badges || [];
+    for (let i = 0; i < badges.length; i++) {
+      const style = badges[i] && badges[i].metadataBadgeRenderer && badges[i].metadataBadgeRenderer.style;
+      if (style && badgeStyles.indexOf(style) === -1) badgeStyles.push(String(style));
+    }
+    const signature = pageName + '|' + overlayKeys.join(',') + '|' + badgeStyles.join(',') + '|' + Object.keys(tile).sort().join(',');
+    if (_noProgressShapes.has(signature) || _noProgressShapes.size >= MAX_NO_PROGRESS_SHAPES) return;
+    _noProgressShapes.add(signature);
+    appendFileOnlyLog('hideVideo.noProgressShape', {
+      pageName,
+      overlays: overlayKeys,
+      badges: badgeStyles,
+      tileKeys: Object.keys(tile).sort(),
+      // Named explicitly because their absence is the whole question: these
+      // are the two fields read directly off the tile.
+      hasWatchProgressPercentage: Object.prototype.hasOwnProperty.call(item, 'watchProgressPercentage'),
+      hasPercentDurationWatched: Object.prototype.hasOwnProperty.call(item, 'percentDurationWatched'),
+    });
+  } catch (_) { }
+}
 
 // What the response itself says about progress, or null if it says nothing.
 function responseWatchPercent(item) {
@@ -151,6 +99,11 @@ function responseWatchPercent(item) {
   return null;
 }
 
+// The progress the tile itself carries, without the history rule below that
+// counts any video in the account history as 100%. homeBarPreview.js needs
+// this for history entries, where that rule would mark every one finished.
+export const tileWatchPercent = (item) => { try { return responseWatchPercent(item); } catch (_) { return null; } };
+
 // The higher of what the response says and what is known locally.
 //
 // The response used to win outright, with the cache only a fallback for when it
@@ -166,6 +119,11 @@ export function getWatchPercent(item) {
     const videoId = item?.tileRenderer?.contentId
       || item?.tileRenderer?.onSelectCommand?.watchEndpoint?.videoId
       || lockupVideoId(item);
+    // History outranks everything: being in it means the account watched the
+    // video to the point YouTube recorded it, which is a stronger statement
+    // than any percentage read off a tile. Checked before the cache so a
+    // video watched elsewhere needs nothing to have happened on this TV.
+    if (watchedByHistory(videoId)) return 100;
     const stored = videoId ? window._ttVideoProgressCache?.[videoId] : undefined;
     const cached = stored === undefined || stored === null ? null : Number(stored);
     const known = cached !== null && isFinite(cached) ? cached : null;
@@ -177,10 +135,73 @@ export function getWatchPercent(item) {
   }
 }
 
+// ── Exemptions ────────────────────────────────────────────────────────────────
+
+// Playlists and channels that keep their watched videos, supplied by
+// hideWatchedExemptions.js rather than imported from it. This file holds
+// appendFileOnlyLog, which some thirty-five modules import, so importing
+// anything that imports this back would make a cycle rollup warns about on
+// every build. Nothing is exempt until that module registers itself.
+let _exemption = null;
+
+// Whether the account's own history says a video has been watched, supplied by
+// watchHistory.js the same way and for the same reason.
+//
+// This exists because on the 6.5 TV the response carries no watch state at
+// all: a full day's capture holds not one
+// thumbnailOverlayResumePlaybackRenderer, and a subscriptions tile's only
+// overlay is its duration. So a video finished on a PC is indistinguishable
+// from one never opened, and the history is the only place left to ask.
+let _watchedLookup = null;
+
+export function setWatchedLookup(check) {
+    _watchedLookup = typeof check === 'function' ? check : null;
+}
+
+function watchedByHistory(videoId) {
+    try {
+        return !!(videoId && _watchedLookup && _watchedLookup(videoId));
+    } catch (_) {
+        return false;
+    }
+}
+
+export function setHideWatchedExemption(check) {
+    _exemption = check && typeof check.page === 'function' && typeof check.item === 'function'
+        ? check
+        : null;
+}
+
+function pageExempt(pageName) {
+    try { return _exemption ? _exemption.page(pageName) : null; } catch (_) { return null; }
+}
+
+function itemExempt(item, pageName) {
+    try { return _exemption ? _exemption.item(item, pageName) : null; } catch (_) { return null; }
+}
+
 // ── hideVideo ─────────────────────────────────────────────────────────────────
 
+// Reported repeatedly: watched videos are not being hidden. Three of the ways
+// that can happen used to leave no trace at all — the feature switched off, the
+// page not in the configured list, and an exception on a single tile, which the
+// per-item catch turns into "keep it" for every tile after it as well. The
+// counters below exist so one line can distinguish those from the case where
+// hiding ran correctly and simply found nothing watched.
+let _loggedDisabled = false;
+let _lastPageNotEnabled = '';
+
 export function hideVideo(items, pageHint = null) {
-  if (!Array.isArray(items) || !configRead('enableHideWatchedVideos')) return items;
+  if (!Array.isArray(items)) return items;
+  if (!configRead('enableHideWatchedVideos')) {
+    // Once per session. It is not a fault, but it is the first thing to rule
+    // out and the only evidence of it would otherwise be an absence.
+    if (!_loggedDisabled) {
+      _loggedDisabled = true;
+      appendFileOnlyLog('hideVideo.disabled', { reason: 'enableHideWatchedVideos is off' });
+    }
+    return items;
+  }
   const pages = configRead('hideWatchedVideosPages');
   const threshold = configRead('hideWatchedVideosThreshold');
   const hashPage = detectCurrentPage();
@@ -191,19 +212,41 @@ export function hideVideo(items, pageHint = null) {
   // Read by playbackProgress.js to tell whether returning to a page produced
   // a fresh response or a re-shown copy of the old one.
   window.__ttPageRenderedAt = { page: pageName, at: Date.now() };
-  if (!pages.includes(pageName)) return items;
-  return items.filter(item => {
+  if (!pages.includes(pageName)) {
+    // Deduped on the page name rather than logged per call: a single response
+    // can reach here once per tile array, and all of those say the same thing.
+    if (_lastPageNotEnabled !== pageName) {
+      _lastPageNotEnabled = pageName;
+      appendFileOnlyLog('hideVideo.pageNotEnabled', { pageName, pages, items: items.length });
+    }
+    return items;
+  }
+  _lastPageNotEnabled = '';
+  // This whole playlist or channel was exempted. Checked before the per-tile
+  // work rather than inside it: nothing on the page is to be hidden, so there
+  // is no reason to read progress off every tile to decide that.
+  const exemptPage = pageExempt(pageName);
+  if (exemptPage) {
+    appendFileOnlyLog('hideVideo.exempt.page', { pageName, because: exemptPage, items: items.length });
+    return items;
+  }
+  // Tallied rather than logged per tile, so the summary below costs one line
+  // per call however many items there are.
+  const why = { noVideoId: 0, exempt: 0, keepOne: 0, noProgress: 0, underThreshold: 0, removed: 0, removedByHistory: 0, threw: 0 };
+  let firstError = null;
+  const kept = items.filter(item => {
     try {
       // Search results are lockupViewModel rather than tileRenderer; without
       // this they were never eligible for hiding at all (upstream ca60382 has
       // the same code path but left it unreachable behind a tileRenderer-only
       // early return).
       const videoId = item?.tileRenderer?.contentId || lockupVideoId(item);
-      if (!videoId) return true;
+      if (!videoId) { why.noVideoId++; return true; }
       if (item.__ttKeepOneForContinuation) {
         const currentSeq = Number(window.__ttParseSeq || 0);
         const itemSeq = Number(item.__ttKeepOneForContinuationParseSeq || 0);
         if (pageName === 'playlist' && itemSeq > 0 && itemSeq === currentSeq) {
+          why.keepOne++;
           appendFileOnlyLog('hideVideo.keep_one', { pageName, videoId });
           return true;
         }
@@ -211,16 +254,54 @@ export function hideVideo(items, pageHint = null) {
         delete item.__ttKeepOneForContinuationLabel;
         delete item.__ttKeepOneForContinuationParseSeq;
       }
+      // A channel exempted everywhere keeps its watched videos on this page
+      // too. Checked here rather than above the continuation bookkeeping, so
+      // an exempt tile still clears the markers it would otherwise leave on
+      // the item for the next parse to find.
+      const exemptItem = itemExempt(item, pageName);
+      if (exemptItem) { why.exempt++; return true; }
       const pct = getWatchPercent(item);
       if (pct === null) {
+        why.noProgress++;
         appendFileOnlyLog('hideVideo.noProgress', { pageName, videoId });
+        // Once per distinct tile shape, which is what turns "nothing to judge
+        // it by" into either "YouTube said nothing" or "we are not reading
+        // the field it said it in".
+        noteNoProgressShape(item, pageName);
         return true;
       }
       const keep = pct <= threshold;
-      if (!keep) appendFileOnlyLog('hideVideo.removed', { pageName, pct, videoId });
+      if (keep) why.underThreshold++;
+      else {
+        why.removed++;
+        // Named, because "removed" from history and "removed" from a
+        // percentage are different claims and only one of them needs the
+        // response to have said anything.
+        const fromHistory = watchedByHistory(videoId);
+        if (fromHistory) why.removedByHistory++;
+        appendFileOnlyLog('hideVideo.removed', { pageName, pct, videoId, fromHistory });
+      }
       return keep;
-    } catch { return true; }
+    } catch (err) {
+      // This swallowed every failure here in silence, and it fails open: one
+      // throw keeps one video, and a throw on every tile keeps all of them,
+      // which looks exactly like the feature doing nothing.
+      why.threw++;
+      if (!firstError) firstError = String(err?.message || err);
+      return true;
+    }
   });
+  // The one line worth reading when hiding appears not to work. Every item is
+  // accounted for by exactly one counter, so the reason is in the numbers:
+  // noProgress means YouTube sent no watch overlay and nothing local was
+  // known, underThreshold means the videos are watched less than the threshold
+  // allows, exempt means a playlist or channel was deliberately spared, and
+  // threw means this code is broken.
+  appendFileOnlyLog('hideVideo.summary', {
+    pageName, items: items.length, kept: kept.length, removed: items.length - kept.length,
+    threshold, reasons: why, msg: firstError,
+  });
+  return kept;
 }
 
 // ── processTileArraysDeep ─────────────────────────────────────────────────────
@@ -265,6 +346,37 @@ export function clearCarryover() {
 // Only subscriptions and watch benefit from consolidation.
 // Channel page is intentionally excluded — it breaks the channel page layout.
 const CONSOLIDATE_PAGES = new Set(['subscriptions', 'watch']);
+
+// The widest a normal row gets, by page.
+//
+// Only subscriptions is listed, because that is the page there are numbers
+// for: across every capture from the 5.0 TV, 390 rows on Subscriptions hold
+// one, two or three videos and not one normal row holds more. The eight rows
+// that exceeded three were all the aggregated row the page puts on top.
+//
+// The watch page is deliberately absent rather than guessed at — nothing has
+// measured it, so it keeps the old unbounded behaviour.
+const NORMAL_ROW_MAX = { subscriptions: 3 };
+
+/**
+ * Whether consolidation will rebuild this page's rows.
+ *
+ * Exported so the aggregated-row filter can stand down when it would be
+ * removing a row whose videos are about to be pooled anyway — see
+ * aggregateShelfHider.js. The conditions are read off consolidateShelves
+ * below, including its treatment of a missing pageName as "yes", so the two
+ * cannot drift apart into a page that is filtered by one and rebuilt by the
+ * other.
+ */
+export function consolidationApplies(pageName) {
+  try {
+    if (!configRead('enableHideWatchedVideos')) return false;
+    if (pageName && !CONSOLIDATE_PAGES.has(pageName)) return false;
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
 
 export function consolidateShelves(contents, path = 'unknown', pageName = null, hasContinuation = false, itemFilter = null) {
   appendFileOnlyLog('consolidate.check', { path, contentsLength: contents?.length, pageName, hasContinuation });
@@ -324,15 +436,70 @@ export function consolidateShelves(contents, path = 'unknown', pageName = null, 
       seenIds.add(id);
       return true;
     });
-    const dedupedItems = [...carried, ...dedupedFresh];
+    let dedupedItems = [...carried, ...dedupedFresh];
     if (!dedupedItems.length) return;
 
-    // perRow: max across all shelves' recorded original row size and current item counts.
-    const perRow = Math.max(
+    // Needed below for the row width and the template; declared here so the
+    // age sort can tell the date-ordered feed rows from the aggregated row.
+    const widthCap = NORMAL_ROW_MAX[pageName] || Infinity;
+    const normalWidth = (s) => {
+      const hlr = s.shelfRenderer.content.horizontalListRenderer;
+      return (hlr?._originalRowSize || hlr?.items?.length || 0) <= widthCap;
+    };
+
+    // The aggregated row comes first and is sorted by relevance; pooling it
+    // as-is mixed old videos into the top rows. See subscriptionAgeSort.js.
+    //
+    // readyLimit: how many of the sorted videos may be shown now. Videos older
+    // than the oldest one in this response's feed rows wait in the carryover,
+    // because the next response can still bring newer ones.
+    let readyLimit = dedupedItems.length;
+    if (pageName === 'subscriptions') {
+      const sorted = sortByAge(dedupedItems);
+      const moved = sorted.items.filter((item, i) => item !== dedupedItems[i]).length;
+      let frontier = null;
+      if (hasContinuation) {
+        const fresh = new Set(dedupedFresh);
+        const feedItems = shelves.filter(normalWidth)
+          .flatMap(s => s.shelfRenderer.content.horizontalListRenderer.items || [])
+          .filter(item => fresh.has(item));
+        frontier = feedFrontier(feedItems);
+        readyLimit = readyCount(sorted.ages, frontier);
+      }
+      appendFileOnlyLog('consolidate.sortByAge', {
+        path, items: dedupedItems.length, known: sorted.known, moved,
+        frontier, held: dedupedItems.length - readyLimit,
+      });
+      dedupedItems = sorted.items;
+    }
+
+    // perRow: how wide a normal row on this page is.
+    //
+    // This took the maximum across every row, and one wide row was therefore
+    // enough to make every rebuilt row that wide. From the 29 October capture
+    // of Subscriptions:
+    //
+    //   sizes [10, 3, 1, 1]
+    //
+    // perRow came out as 10, so consolidation packed everything into rows of
+    // ten — the long row that has to be scrolled sideways, which is the
+    // complaint itself. The aggregated row was being read as evidence of how
+    // wide a row should be, when it is the one row that is not.
+    //
+    // So rows wider than a normal row are left out of the measurement. They
+    // still contribute their VIDEOS — every item was pooled above and is
+    // packed into the new rows below — they just no longer dictate the width.
+    const widths = [
       ...shelves.map(s => s.shelfRenderer.content.horizontalListRenderer._originalRowSize || 0),
       ...shelves.map(s => s.shelfRenderer.content.horizontalListRenderer.items?.length || 0),
-      3
-    );
+    ].filter(n => n > 0 && n <= widthCap);
+    // The floor of three is kept from the old calculation, and it matters more
+    // now that over-wide rows are excluded: [8,1,2,1,2,1] leaves 2 as the
+    // widest normal row, and packing the page two to a row because one channel
+    // happened to post twice would be its own layout bug. Three is the width
+    // every normal Subscriptions row is built to, so with the cap that page
+    // now always comes out at three.
+    const perRow = Math.min(widthCap, Math.max(3, ...widths, 0));
 
     const insertAt = contents.findIndex(c => c.shelfRenderer);
     for (let i = contents.length - 1; i >= 0; i--) if (contents[i].shelfRenderer) contents.splice(i, 1);
@@ -340,14 +507,32 @@ export function consolidateShelves(contents, path = 'unknown', pageName = null, 
     // Pick the template from the first shelf that has a non-empty title or no suspicious header.
     // Avoids using a Shorts shelf (which survived processShelves) as template, which would
     // copy the "Shorts" heading into all consolidated rows.
-    const template = shelves.find(s => {
-      const firstItem = s.shelfRenderer.content.horizontalListRenderer.items?.[0];
+    //
+    // An over-wide row is skipped for the same reason a Shorts shelf is. The
+    // whole shelfRenderer is spread onto every rebuilt row, header included,
+    // so taking the aggregated row as the template stamps its title across the
+    // entire page — which is why "Relevanteste" was reported as the heading of
+    // a row holding more than three videos. It is only skipped if a normal row
+    // is available to use instead.
+    const usable = (s) => {
+      const hlr = s.shelfRenderer.content.horizontalListRenderer;
+      const firstItem = hlr?.items?.[0];
       return !firstItem?.tileRenderer?.onSelectCommand?.reelWatchEndpoint && !firstItem?.reelItemRenderer;
-    }) || shelves[0];
+    };
+    const template = shelves.find(s => usable(s) && normalWidth(s))
+      || shelves.find(usable)
+      || shelves[0];
 
     const newShelves = [];
 
-    for (let i = 0; i + perRow <= dedupedItems.length; i += perRow) {
+    // Full rows only, and only from the videos that are ready. At least one
+    // row is always built when there are enough videos, so a response is
+    // never left without rows just because its feed part was short.
+    let rowEnd = Math.floor(dedupedItems.length / perRow) * perRow;
+    if (readyLimit < dedupedItems.length) {
+      rowEnd = Math.min(rowEnd, Math.max(Math.floor(readyLimit / perRow) * perRow, perRow));
+    }
+    for (let i = 0; i + perRow <= rowEnd; i += perRow) {
       const rowItems = dedupedItems.slice(i, i + perRow);
       const hlr = {
         ...template.shelfRenderer.content.horizontalListRenderer,
@@ -362,12 +547,13 @@ export function consolidateShelves(contents, path = 'unknown', pageName = null, 
       newShelves.push({ shelfRenderer: { ...template.shelfRenderer, content: { horizontalListRenderer: hlr } } });
     }
 
-    // Partial remainder handling:
+    // Partial remainder handling (plus, on Subscriptions, the videos held back
+    // by the age sort):
     // hasContinuation=true  → store as carryover; next batch prepends them before packing rows.
-    // hasContinuation=false → last batch; render partial row as-is.
-    const remainder = dedupedItems.length % perRow;
+    // hasContinuation=false → last batch; render partial row as-is (nothing is held then).
+    const remainder = dedupedItems.length - rowEnd;
     if (remainder > 0) {
-      const lastBatch = dedupedItems.slice(dedupedItems.length - remainder);
+      const lastBatch = dedupedItems.slice(rowEnd);
       if (hasContinuation && pageName) {
         _carryover.set(pageName, { items: lastBatch, sourcePath: path });
         appendFileOnlyLog('consolidate.carryover.store', { path, pageName, stored: lastBatch.length, perRow });
@@ -389,6 +575,10 @@ export function consolidateShelves(contents, path = 'unknown', pageName = null, 
     contents.splice(insertAt, 0, ...newShelves);
     appendFileOnlyLog('consolidate.done', {
       path, pageName, perRow,
+      // What the width was measured from, so a row that comes out the wrong
+      // width can be read off a capture instead of reasoned about.
+      widthCap: widthCap === Infinity ? null : widthCap,
+      widthsIgnored: shelves.length * 2 - widths.length,
       totalItems: allItems.length, freshItems: freshItems.length,
       carried: carried.length,
       deduped: (freshItems.length + carried.length) - dedupedItems.length,
@@ -474,41 +664,6 @@ export function normalizeGridRenderer(gridRenderer, _context = '') {
   if (typeof gridRenderer.currentIndex === 'number') {
     gridRenderer.currentIndex = count <= 0 ? 0 : Math.max(0, Math.min(count - 1, gridRenderer.currentIndex));
   }
-}
-
-// ── Video ID extraction helper ────────────────────────────────────────────────
-
-export function getItemVideoId(item) {
-  // richItemRenderer is a wrapper, not a renderer — the real tile sits inside
-  // it. Unwrapped first so every shape below is reached either way.
-  const inner = item?.richItemRenderer?.content || item;
-  return String(
-    inner?.tileRenderer?.contentId ||
-    inner?.tileRenderer?.onSelectCommand?.watchEndpoint?.videoId ||
-    inner?.tileRenderer?.onSelectCommand?.watchEndpoint?.playlistId ||
-    inner?.tileRenderer?.onSelectCommand?.reelWatchEndpoint?.videoId ||
-    // lockupViewModel gained support across the codebase in the ca60382 port,
-    // but this extractor was left tileRenderer-only. Anything lockup-shaped
-    // therefore came back as '' — invisible to duplicate detection and to the
-    // playlist unique-id floor, with no log line to say so.
-    lockupVideoId(inner) ||
-    inner?.videoRenderer?.videoId ||
-    inner?.gridVideoRenderer?.videoId ||
-    inner?.compactVideoRenderer?.videoId ||
-    ''
-  );
-}
-
-/** Human-readable title for an item, for diagnostics only. */
-export function getItemTitle(item) {
-  const inner = item?.richItemRenderer?.content || item;
-  return inner?.tileRenderer?.metadata?.tileMetadataRenderer?.title?.simpleText
-    || inner?.lockupViewModel?.metadata?.lockupMetadataViewModel?.title?.content
-    || inner?.videoRenderer?.title?.runs?.[0]?.text
-    || inner?.videoRenderer?.title?.simpleText
-    || inner?.gridVideoRenderer?.title?.runs?.[0]?.text
-    || inner?.compactVideoRenderer?.title?.runs?.[0]?.text
-    || null;
 }
 
 // ── Deep watch-progress extraction ───────────────────────────────────────────

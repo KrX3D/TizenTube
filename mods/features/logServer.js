@@ -1,18 +1,14 @@
 /**
- * logServer.js — Remote log forwarding via TizenBrew CDP queue
+ * logServer.js — page log lines for the remote access page (standalone only)
  *
- * TizenTube pushes log entries into window.__ttLogQueue (a plain JS array).
- * TizenBrew's service polls that queue every second via CDP Runtime.evaluate
- * and forwards entries into logBus → remoteLogger → PS1 receiver on PC.
+ * While the remote access page (port 8098) is open in a browser, page log
+ * lines go to the standalone service, which keeps them in that page's buffer.
+ * Proxy path: POST to localhost:8099/tizentube/log. CDP path: pushed into
+ * window.__ttLogQueue, which injector.js drains over its CDP connection.
  *
- * No XHR or WebSocket is used — Cobalt blocks both from the HTTPS YouTube TV
- * page context. The CDP channel (already open for module injection) is the
- * only reliable path back to the TizenBrew service.
- *
- * Enable/disable: Settings → Miscellaneous → Remote Log Server → Enable Remote Logging
+ * The PC log receiver (scripts/log-receiver, port 3030) and the TizenBrew
+ * relay that used to live here were removed; remote access replaces them.
  */
-
-import { configRead } from '../config.js';
 
 // Lowered from 300 — this queue gets JSON.stringify'd in-page, on the same
 // thread as YouTube's own rendering, once per poll (injector.js
@@ -23,8 +19,17 @@ import { configRead } from '../config.js';
 // when remote logging was enabled.
 const MAX_QUEUE = 100;
 
-export function isEnabled() {
-    try { return !!configRead('logServerEnabled'); } catch { return false; }
+// The remote access page (port 8098) is open in a browser right now. Set by
+// the standalone service (injector poll, or remoteAccess.js on the proxy
+// path) and only ever true in standalone mode. Page lines go to that page
+// only while someone is watching, so it costs nothing otherwise.
+export function isRemoteViewerActive() {
+    return window.__ttRemoteViewer === true;
+}
+
+/** Whether page log lines should be built and sent at all. */
+export function isRelayActive() {
+    return isRemoteViewerActive();
 }
 
 function pushToQueue(entry) {
@@ -35,7 +40,7 @@ function pushToQueue(entry) {
 // Long messages are split into multiple sent parts rather than truncated —
 // previously a message over the length cap was cut off and the remainder
 // silently discarded. Each part is sent as its own log entry, tagged
-// "[i/N]", so nothing is lost — the PC receiver just sees consecutive
+// "[i/N]", so nothing is lost — the remote page just shows consecutive
 // lines instead of one long one. Chunk size is generous (not the old
 // display-oriented 500) since this only bounds a single queue/HTTP
 // payload, not on-screen readability (that's handled separately in
@@ -49,89 +54,78 @@ function buildFormatted(entry, message) {
     return `[${ts}] [${level}] [${context}] ${message}`;
 }
 
-function sendOne(_url, entry) {
-    if (window.location.hostname === 'localhost' || window.__ttStandalone === true) {
-        // Standalone mode: no TizenBrew present. Two sub-paths, delivered
-        // differently since only one is actually same-origin with a fetch:
-        const host = configRead('logServerHost');
-        const port = configRead('logServerPort');
-        if (!host) return false;
+// The same deferral syslog.js explains at length: nothing about the transport
+// runs on the thread that asked for the log line. Kept separate from that queue
+// rather than shared, because either output must work with the other switched
+// off, which is the property the two have been built around throughout.
+const PROXY_FLUSH_MS = 250;
+const PROXY_PER_TICK = 10;
+const MAX_PROXY_QUEUE = 200;
 
-        if (window.location.hostname === 'localhost') {
-            // Proxy path: page is served from localhost:8099 itself — same
-            // origin, plain HTTP → plain HTTP, no restrictions. Relay
-            // directly through the local standalone service, which
-            // forwards to the PC receiver.
-            try {
-                fetch('http://localhost:8099/tizentube/log', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ host, port, entry }),
-                }).catch(function () { });
-            } catch (_) { }
-        } else {
-            // CDP-injection path (injector.js): page is real
-            // https://youtube.com — a fetch to http://localhost:8099 from
-            // here is cross-origin *and* HTTPS-page-to-HTTP-target, which
-            // Cobalt blocks as mixed content (confirmed on-device: entries
-            // never arrived). Queue instead; injector.js drains this over
-            // the same CDP connection already open for injection, so
-            // delivery doesn't depend on page-side networking at all.
-            pushToQueue(Object.assign({}, entry, { __ttLogHost: host, __ttLogPort: port }));
-        }
+let _proxyLogQueue = [];
+let _proxyLogTimer = null;
+
+function flushProxyLogQueue() {
+    _proxyLogTimer = null;
+    const batch = _proxyLogQueue.splice(0, PROXY_PER_TICK);
+    for (let i = 0; i < batch.length; i++) {
+        const item = batch[i];
+        try {
+            fetch('http://localhost:8099/tizentube/log', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ entry: item.entry }),
+            }).catch(function () { });
+        } catch (_) { }
+    }
+    if (_proxyLogQueue.length) scheduleProxyLogFlush();
+}
+
+function scheduleProxyLogFlush() {
+    if (_proxyLogTimer) return;
+    try {
+        _proxyLogTimer = setTimeout(flushProxyLogQueue, PROXY_FLUSH_MS);
+    } catch (_) {
+        _proxyLogTimer = null;
+    }
+}
+
+function queueProxyLog(item) {
+    if (_proxyLogQueue.length >= MAX_PROXY_QUEUE) _proxyLogQueue.shift();
+    _proxyLogQueue.push(item);
+    scheduleProxyLogFlush();
+}
+
+function sendOne(entry) {
+    // Only the standalone service keeps these lines; without it there is
+    // nobody to send them to.
+    if (window.location.hostname === 'localhost') {
+        // Proxy path: page is served from localhost:8099 itself — same
+        // origin, plain HTTP → plain HTTP, no restrictions.
+        // Queued, not sent here. See the note on the queue above: a
+        // request built on the caller's thread was costing this TV
+        // 180-300ms, inside the response processing that asked for it.
+        queueProxyLog({ entry: entry });
         return true;
     }
-
-    // TizenBrew-injected mode: try HTTP POST to the TizenBrew relay first (works
-    // when TizenTube runs in a plain HTTP context, e.g. Tizen 5.5 proxy path where
-    // Cobalt doesn't block localhost XHR). Falls back to __ttLogQueue which is
-    // drained by TizenBrew's CDP poll (the only path that works in the HTTPS
-    // Cobalt context on 6.5+).
-    try {
-        fetch('http://127.0.0.1:8081/tv-log', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(entry),
-        }).catch(function () {
-            pushToQueue(entry);
-        });
-    } catch (_) {
+    if (window.__ttStandalone === true) {
+        // CDP-injection path (injector.js): page is real
+        // https://youtube.com — a fetch to http://localhost:8099 from
+        // here is cross-origin *and* HTTPS-page-to-HTTP-target, which
+        // Cobalt blocks as mixed content (confirmed on-device: entries
+        // never arrived). Queue instead; injector.js drains this over
+        // the same CDP connection already open for injection.
         pushToQueue(entry);
+        return true;
     }
-    return true;
+    return false;
 }
 
-// Shared by the "Test Log Server Connection" settings button and the blue
-// remote-key shortcut (speedUI.js) — both need the same send-a-ping-and-
-// report-the-outcome logic, so it lives here once instead of duplicated.
-// Returns a result object rather than showing a toast itself, since the two
-// callers use different toast/i18n setups and this module intentionally has
-// no UI dependencies.
-export function sendTestPing() {
-    const ts = new Date().toISOString();
-    // Sent regardless of logServerEnabled: the receiver, host and port can now
-    // be verified first, and logging turned on once it is known to work.
-    const queued = sendRemotePayload(null, {
-        ts,
-        level: 'INFO',
-        context: 'TizenTube',
-        message: 'Manual test ping',
-        _formatted: `[${ts}] [INFO] [TizenTube] Manual test ping`,
-    }, true);
-    // enabled is still reported so callers can say "sent, but logging is off"
-    // rather than implying everything is now running.
-    return { enabled: isEnabled(), queued };
-}
-
-export function sendRemotePayload(_url, entry, force) {
-    // force is for the manual test only. Being able to check the receiver
-    // BEFORE turning logging on is the point of a test button — refusing to
-    // send until it is already enabled made it useless for its main job,
-    // confirming the host and port are right.
-    if (!force && !isEnabled()) return false;
+export function sendRemotePayload(_url, entry) {
+    if (!isRelayActive()) return false;
 
     const fullMessage = (entry && entry.message) || '';
-    if (fullMessage.length <= MAX_MSG_CHUNK) return sendOne(_url, entry);
+    if (fullMessage.length <= MAX_MSG_CHUNK) return sendOne(entry);
 
     const totalParts = Math.ceil(fullMessage.length / MAX_MSG_CHUNK);
     let anySent = false;
@@ -141,7 +135,7 @@ export function sendRemotePayload(_url, entry, force) {
             message: chunkMsg,
             _formatted: buildFormatted(entry, chunkMsg),
         });
-        if (sendOne(_url, chunkedEntry)) anySent = true;
+        if (sendOne(chunkedEntry)) anySent = true;
     }
     return anySent;
 }
@@ -157,7 +151,7 @@ function install() {
     const arr = window.__ttFileOnlyLogs;
     arr.push = function (...args) {
         const result = origPush.apply(this, args);
-        if (!isEnabled()) return result;
+        if (!isRelayActive()) return result;
         for (const line of args) {
             try {
                 const raw = String(line);

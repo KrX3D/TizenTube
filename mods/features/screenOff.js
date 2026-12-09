@@ -1,4 +1,4 @@
-import { appendFileOnlyLog } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 
 // "Screen off" — blanks the picture while audio keeps playing, for listening
 // to music/podcasts without the panel lit. Upstream 8977e23.

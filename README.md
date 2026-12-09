@@ -22,8 +22,8 @@ TizenTube can also run as its own installable Tizen app, without needing TizenBr
 - Once built, install the `.wgt` the same way you'd install any other Tizen app (e.g. via [TizenBrewInstaller](https://github.com/KrX3D/TizenBrewInstaller)'s "Install from GitHub"/"Select file to install", or sideloaded directly).
 - The standalone app always loads TizenTube from `https://cdn.jsdelivr.net/npm/@krx3d/tizentube2/dist/userScript.js`, so it stays in sync with whatever this repo last published to npm — no separate rebuild needed when only the mod itself changes.
 - Its version is kept in lockstep with the userscript: once the build workflow above has the required secrets, it builds automatically right after every successful npm publish (triggered by `build-publish-cleanup.yml` completing), reading the just-bumped `package.json` version and writing it into `standalone/config.xml` before packaging — so "installed version" always matches the userscript version, no matter which of the two you're running.
-- **The TV's Developer Mode "Host PC IP" setting picks between standalone's two internal paths, and both have known problems — there is no simply-correct setting.**
-  - `127.0.0.1`/localhost → the CDP/SDB-based injection path (`standalone/service/injector.js`, connects to the real `youtube.com` directly). Extensively tested and found unreliable at the *connection* level on both Tizen 5.5 and 6.5 (works once, then fails on every subsequent launch until the app's cache is cleared) — see `AGENTS.md` "Known unresolved issues" for the full investigation and the fixes attempted so far.
+- **The TV's Developer Mode "Host PC IP" setting picks between standalone's two internal paths. Use `127.0.0.1`.**
+  - `127.0.0.1`/localhost → the CDP/SDB-based injection path (`standalone/service/injector.js`, connects to the real `youtube.com` directly). In daily use on Tizen 5.5 and 6.5 since 2026-10-03. Its earlier problem (works once, then fails until the app's cache is cleared) no longer reproduces; the investigation is in `AGENTS.md` "Known issues".
   - Anything else (a real PC IP, or unset) → the local-proxy path (`standalone/service/index.js`, rewrites and proxies YouTube's traffic through `localhost:8099`). Connects reliably, but carries a real, confirmed-on-device risk: YouTube's own servers can detect the proxied traffic pattern as suspicious and throw up a verification challenge that stops video playback entirely — sometimes not immediately, but after the app's already been working for a while. This is *not* a bug we can straightforwardly fix: it's why upstream added the CDP injector in the first place (commit `c497c059`, "Since fixing #555 and #561 would be starting a cat and mouse game between me and YT, I think it's better to do it the old way") rather than continuing to patch the proxy path directly.
   - This also has a practical side effect: `127.0.0.1` is the *same* setting TizenBrew and TizenBrewInstaller need for their own local SDB-based mechanisms (module injection, package installs), so a TV configured for standalone's proxy path can't use those without switching back and forth.
 
@@ -102,11 +102,11 @@ options are described in the row rather than listed separately.
 | Speed Settings Increments | Sets the step size used by the playback-speed control |
 | Picture-in-Picture / Mini Player | Both available from the player options popup; the two buttons can be swapped |
 | Screen Off | Blanks the screen while audio keeps playing — for using the TV as a music player |
-| Hide Related Videos in Player | Removes the related/suggested-videos rail that slides in over the player, so a nudge on the D-pad during playback doesn't cover the video with recommendations |
+| Hide All Videos Below the Player | Removes the whole video panel below a playing video (suggestions and every other shelf in it), so a nudge on the D-pad during playback doesn't cover the video. If videos are queued, the panel stays with only the queue |
 | Number Keys Jump to Percentage | Pressing `1`–`9` jumps to that percentage of the video, `0` jumps to the start |
-| Reload Player After TV Wakes **(fork)** | Rebuilds the player after standby, fixing the frozen first frame |
+| Reload After TV Wakes **(fork)** | Reloads the page after standby. A short absence only rebuilds a dead player, fixing the frozen first frame; an absence over 5 minutes reloads whatever the player looks like, since the feed and its continuations were fetched before the TV slept. Waits for the network first, so it never lands on the webview's offline page. A sleep the platform announces no event for is caught by the wall-clock gap between heartbeat ticks |
 | Player UI patching | Optional Previous/Next, Super Thanks, Ask, and Speed Controls buttons |
-| Hide Player Buttons **(fork)** | Removes buttons from the action row under the player: Join/Membership, Subscribe, Thumbs Up, Thumbs Down, Save, Comments, Description, Previous and Next. Each one is a separate toggle. Matched on the button types and the endpoints they run rather than on the labels, which are localised — the Description button is matched by the panel it opens, since the app calls it ABOUT_BUTTON internally while the screen reads "Beschreibung". Where YouTube sends one combined thumbs button, it goes only when both thumbs are hidden. Hiding Previous/Next wins over the setting that adds them |
+| Hide Player Buttons **(fork)** | Removes buttons from the action row under the player: Join/Membership, Subscribe, both Thumbs, Save, Comments, Description, Previous and Next. Each one is a separate toggle. Matched on the button types and the endpoints they run rather than on the labels, which are localised — the Description button is matched by the panel it opens, since the app calls it ABOUT_BUTTON internally while the screen reads "Beschreibung". The thumbs are one setting for both: the app sends a single button that draws them together, and it ignores the renderer's own `hideDislikeButton` flag (tested on Tizen 5.5 and 6.5), so neither half can be hidden on its own. A thumbs setting stored by an older build still hides them. Hiding Previous/Next wins over the setting that adds them |
 | Show Time Remaining **(fork)** | Adds how much of the video is left to the player’s own duration readout: `42:17 · -12:04` |
 | Show When the Video Will End **(fork)** | Adds the clock time the video finishes at: `42:17 · →14:35`. Follows the playback speed, and uses the same 12/24-hour setting as the on-screen clock. Both readouts together give `42:17 · -12:04 · →14:35` — the minus means time left, the arrow means "until" |
 | Instant Seek **(fork)** | The seek bar keeps moving while you hold left or right instead of waiting for OK on every step; the seek commits by itself once you stop. The delay is configurable (250–1500 ms) |
@@ -149,7 +149,7 @@ options are described in the row rather than listed separately.
 
 Long-pressing a tile opens a menu of actions for that video. Upstream offers a
 fixed list of five; this fork makes the list configurable and adds entries to
-it. The options live on their own settings page under Miscellaneous.
+it. The options live on their own settings page under Remote control.
 
 | Feature | What it does |
 | --- | --- |
@@ -186,10 +186,30 @@ it. The options live on their own settings page under Miscellaneous.
 | Log Detail Level **(fork)** | Basic keeps each line short; Detailed keeps the full payloads |
 | Log Categories **(fork)** | Choose which parts log at all: navigation, ad blocking, Shorts, hide-watched, playlist loading, filters, shelves and tiles, thumbnails, player, and everything else |
 | Log Subscriptions Shelf Layout **(fork)** | One-off diagnostic that records how the Subscriptions page is laid out, for chasing a layout problem on a specific TV |
-| Syslog Output **(fork)** | Sends the same logs to a syslog server (an unRAID box, a router, anything that listens), with its own IP, port and connection test. Independent of the log server below, so one can be used without the other |
-| Remote Log Server **(fork)** | Streams logs to a PC receiver for on-device debugging, with a built-in connection test |
+| Syslog Output **(fork)** | Sends the same logs to a syslog server (an unRAID box, a router, anything that listens), with its own IP, port and connection test. Frames are RFC 5424, with the TV's model as the HOSTNAME field and `TizenTube` as APP-NAME, so a server that files by host writes one file per TV rather than one called after the page. A name typed into the settings overrides the model. Independent of Remote Access below, so one can be used without the other |
+| Remote Access **(fork, standalone only)** | A page on the TV's own address (port 8098) for a notebook or phone: the log live, filterable and downloadable, with no PC receiver needed. Optionally a JavaScript box that runs code in the YouTube page, for testing. Needs an 8-digit PIN; the QR code in Settings carries it. Running code turns itself off after 2 hours and when TizenTube restarts. See [Network ports](#network-ports) |
 
 Missing something? [Request it](https://github.com/reisxd/TizenTube/issues/new).
+
+# Network ports
+
+What has to be allowed between VLANs (e.g. in UniFi) for each feature. Nothing here is needed for TizenTube itself to play YouTube.
+
+| Port | Direction | Used for | Needed when |
+| --- | --- | --- | --- |
+| TCP 8098 | notebook/phone → TV | **Remote Access** page (standalone app) at `http://<tv-ip>:8098/?pin=XXXXXXXX`: live log, copy, download, JavaScript console. Needs the 8-digit PIN; 10 wrong PINs lock that address out for 10 minutes, 30 within an hour from anywhere lock the page until *New PIN*. Only answers on the TV's IP address (no host names). | Settings > Miscellaneous > Remote Access is on |
+| UDP 514 (default, configurable) | TV → syslog server | **Syslog Output** | Syslog Output is on |
+| TCP 8099 | TV only (127.0.0.1) | Standalone service and YouTube proxy. Bound to 127.0.0.1, **not reachable from the network**, no rule needed. | always (standalone) |
+
+**Remote Access in short:**
+
+1. On the TV: Settings > Miscellaneous > Remote Access > *Enable Remote Access*. The menu row then shows the address, e.g. `http://192.168.1.50:8098/?pin=1234`.
+2. On the notebook or phone: open that address, or pick *Show Address and QR Code* and scan it. Without `?pin=` the page asks for the PIN. The PIN is swapped for a session cookie and dropped from the address; scripts send it as the `X-TT-Pin` header instead.
+3. The PIN stays the same across restarts, so a bookmark with `?pin=` keeps working; *New PIN* replaces it. An older 4-digit PIN is replaced once by an 8-digit one, so old bookmarks need updating.
+
+The service's own log is always kept (last 2000 lines, including startup). The page's log lines (navigation, ads, player, console) are sent while the remote page is open in a browser, independent of *Enable Remote Logging* and syslog, and cost nothing when nobody is watching. *Copy* copies only the lines currently shown (filter applied); *Download* saves all of them.
+
+*Allow Running Code* is for testing and debugging: the remote page gets a JS box that runs code in YouTube on the TV and shows the result (promises are awaited). Works on the debugger launch path (Host PC IP 127.0.0.1), not on the proxy path. Leave it off when you don't need it.
 
 # Title keyword filter
 
@@ -243,20 +263,21 @@ you meant is easy to spot.
 
 # Transferring settings between TVs
 
-Under Miscellaneous → Transfer Settings. On the TV you are copying **from**,
+Under Settings → Transfer Settings. On the TV you are copying **from**,
 open *Export*; on the other, open *Import*. The importing TV searches the
 network, you pick the TV, and it then shows **only the settings that differ**
 — each one a row you can untick:
 
 ```
-What Would Change — 6 of your settings differ from Wohnzimmer
+What Would Change — 3 of your settings differ from Living room
 
-  Oberfläche
-  [x] Shorts aktivieren         Aus  →  Ein
-  [x] Uhr anzeigen              Aus  →  Ein
-  [ ] Ausgeblendete Kanäle      4 Einträge  →  11 Einträge
+  Video types
+  [x] Enable Shorts             Off  →  On
+  Clock
+  [x] Enable Clock              Off  →  On
+  [ ] Show Seconds on Clock     Off  →  On
 
-  [ Import 3 settings ]   [ Alle abwählen ]
+  [ Import 2 settings ]   [ Deselect all ]
 ```
 
 Two TVs that already match say so rather than showing an empty list. Nothing
@@ -265,13 +286,15 @@ last one changed.
 
 What does not travel: anything tied to the machine rather than chosen — the
 spoofed viewport resolution (two TVs with different panels want different
-answers), the log and syslog addresses, and state such as the caption
+answers), the syslog address, Remote Access (it opens a page on that TV's
+network, so it is switched on per TV), and state such as the caption
 backups. A setting with no row in the settings menu cannot be transferred at
 all: if a value cannot be named and shown on screen, it is not something to
 copy between TVs.
 
 Sharing is held in memory only, never written to disk, and the route answers
-nothing unless the Export screen is open — it closes when you leave it.
+nothing unless sharing is on. It starts when you open *Export* and ends when
+you pick *Stop sharing* there, or after 10 minutes.
 
 Works in standalone mode on both its paths, and in TizenBrew mode in a plain
 HTTP context. In TizenBrew over HTTPS the page cannot reach any local server

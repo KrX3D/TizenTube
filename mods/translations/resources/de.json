@@ -1,4 +1,13 @@
 {
+    "recentSearches": {
+        "title": "Letzte Suchen",
+        "subtitle": "Wähle eine aus, um erneut zu suchen",
+        "empty": "Noch keine Suchen",
+        "clear": "Letzte Suchen löschen",
+        "cleared": "Letzte Suchen gelöscht",
+        "remember": "Letzte Suchen merken",
+        "rememberSubtitle": "Speichert deine letzten 20 Suchen nur auf diesem Fernseher"
+    },
     "__contributors": [
         "CrazyWolf13"
     ],
@@ -7,6 +16,25 @@
             "socialMedia": {
                 "title": "Social-Media-Links",
                 "qrCodeScanMessage": "Du kannst die {{name}}-Seite besuchen, indem du den untenstehenden QR-Code scannst."
+            },
+            "groups": {
+                "ads": "Werbung & SponsorBlock",
+                "playback": "Wiedergabe",
+                "playbackQuality": "Qualität",
+                "playbackControls": "Steuerung",
+                "filters": "Inhalte filtern",
+                "videoTypes": "Videotypen",
+                "channels": "Kanäle",
+                "shelves": "Regale",
+                "appearance": "Darstellung",
+                "thumbnails": "Vorschaubilder",
+                "tileInfo": "Kachel-Infos",
+                "navigation": "Navigation & Start",
+                "sidebar": "Seitenleiste",
+                "startup": "Beim Start",
+                "remote": "Fernbedienung",
+                "diagnostics": "Diagnose",
+                "about": "Über TizenTube"
             },
             "adBlock": "Werbeblocker",
             "sponsorblock": {
@@ -54,25 +82,21 @@
                     "hqThumbnails": "Hochqualitative Thumbnails aktivieren",
                     "longPress": "Aktionen bei langem Drücken aktivieren",
                     "jumpToPercentage": "Zifferntasten springen zu Prozentwert",
-                    "reloadOnResume": "Player nach Aufwachen des TVs neu laden",
+                    "reloadOnResume": "Nach Aufwachen des TVs neu laden",
                     "shorts": "Shorts aktivieren",
                     "videoPreviews": "Videovorschauen aktivieren",
                     "ttWelcomeMsg": "TT-Begrüßungsnachricht anzeigen",
                     "guestSignInReminder": "Gast-Anmeldeerinnerung anzeigen",
                     "reloadHomeOnStartup": "Startseite beim Start neu laden",
-                    "debugConsole": {
-                        "title": "Debug-Konsole",
-                        "enable": "Debug-Konsole aktivieren",
-                        "enableLogging": "Hintergrund-Debug-Protokollierung aktivieren",
-                        "position": "Konsolenposition",
-                        "positions": {
-                            "topLeft": "Oben links",
-                            "topRight": "Oben rechts",
-                            "bottomLeft": "Unten links",
-                            "bottomRight": "Unten rechts",
-                            "center": "Mitte"
-                        },
-                        "height": "Konsolenhöhe",
+                    "internalsCheck": {
+                        "title": "Vor YouTube-Änderungen warnen",
+                        "subtitle": "Beim Start anzeigen, welche Symbole oder App-Interna TizenTube nicht mehr findet",
+                        "toastTitle": "TizenTube: YouTube geändert",
+                        "toast": "Nicht gefunden: {{names}}",
+                        "more": "+{{n}} weitere"
+                    },
+                    "logging": {
+                        "title": "Protokollierung",
                         "verbosity": {
                             "title": "Detailgrad der Protokolle",
                             "subtitle": "Einfach protokolliert nur, was passiert ist; detailliert enthält die vollständigen Daten",
@@ -90,25 +114,42 @@
                             "filters": "Nur für Mitglieder, Umfragen, Mediathek",
                             "shelves": "Regale und Kacheln",
                             "thumbs": "Vorschaubilder und DeArrow",
-                            "player": "Player, SponsorBlock, Untertitel",
-                            "other": "Alles Übrige"
-                        },
-                        "diagSubscriptionsShelf": "Layout der Abo-Regale protokollieren"
+                            "player": "Player, Wiedergabe-Wiederherstellung, Untertitel",
+                            "other": "Alles Übrige",
+                            "sponsorblock": "SponsorBlock",
+                            "playbackDiag": "Wiedergabe-Aussetzer und Zeitmessung (aufwendig)"
+                        }
                     },
-                    "logServer": {
-                        "title": "Fernprotokoll-Server",
-                        "enable": "Protokollierung aktivieren",
-                        "receiverSubtitle": "Empfänger: {{host}}:{{port}}",
-                        "receiverNotSet": "nicht festgelegt",
-                        "test": "Server-Verbindung testen",
-                        "testSubtitle": "Sendet einen Testeintrag über TizenBrew, um die Verbindung zu prüfen",
-                        "testQueued": "Testeintrag eingereiht — TizenBrew-Log prüfen",
-                        "testDisabled": "Protokollierung zuerst aktivieren",
-                        "testFailed": "Log-Ping fehlgeschlagen",
-                        "disabled": "Protokollierung deaktiviert",
-                        "host": "IP des Empfänger-PCs",
-                        "port": "Port des Empfängers",
-                        "testSentButOff": "Test-Log gesendet, aber die Remote-Protokollierung ist noch aus."
+                    "debugConsole": {
+                        "title": "Debug-Konsole",
+                        "enable": "Debug-Konsole aktivieren",
+                        "enableLogging": "Hintergrund-Debug-Protokollierung aktivieren",
+                        "position": "Konsolenposition",
+                        "positions": {
+                            "topLeft": "Oben links",
+                            "topRight": "Oben rechts",
+                            "bottomLeft": "Unten links",
+                            "bottomRight": "Unten rechts",
+                            "center": "Mitte"
+                        },
+                        "height": "Konsolenhöhe"
+                    },
+                    "remoteAccess": {
+                        "title": "Fernzugriff",
+                        "enable": "Fernzugriff aktivieren",
+                        "show": "Adresse und QR-Code anzeigen",
+                        "eval": "Code ausführen erlauben",
+                        "evalSubtitle": "Zum Testen und Fehlersuchen: Die Fernzugriffsseite bekommt ein JS-Feld, das Code in YouTube auf diesem TV ausführt und das Ergebnis zeigt. Schaltet sich nach 2 Stunden und beim Neustart von TizenTube selbst aus",
+                        "newPin": "Neue PIN",
+                        "newPinSubtitle": "Alte Links und Lesezeichen funktionieren dann nicht mehr",
+                        "newPinDone": "Neue PIN: {{pin}}",
+                        "qrMessage": "Auf einem Notebook oder Handy im selben Netzwerk öffnen: {{url}}",
+                        "off": "Aus",
+                        "waiting": "Wird gestartet…",
+                        "locked": "Gesperrt nach zu vielen falschen PINs. Mit Neue PIN wieder öffnen",
+                        "notListening": "Port {{port}} konnte nicht geöffnet werden",
+                        "noNetwork": "Keine Netzwerkadresse gefunden",
+                        "standaloneOnly": "Nur in der Standalone-App"
                     },
                     "syslog": {
                         "title": "Syslog-Server",
@@ -155,7 +196,8 @@
                             "subtitle": "Reihenfolge deiner Playlists festlegen"
                         },
                         "title": "Langdruck-Menü"
-                    }
+                    },
+                    "bixbyMicFix": "Bixby bei der Sprachsuche nicht dazwischenfunken lassen"
                 }
             },
             "subtitles": {
@@ -163,7 +205,8 @@
                 "options": {
                     "showLocalSubtitle": "Lokale Untertitel anzeigen",
                     "showHiddenSubtitles": "Versteckte Untertitel anzeigen",
-                    "persistCaptionStyle": "Untertitelstil merken"
+                    "persistCaptionStyle": "Untertitelstil merken",
+                    "stopForcedSubtitles": "Automatisches Einschalten von Untertiteln verhindern"
                 }
             },
             "videoPlayer": {
@@ -171,7 +214,7 @@
                 "subtitle": "Videoplayer-Funktionen anpassen",
                 "options": {
                     "patching": {
-                        "title": "Videoplayer-UI patchen",
+                        "title": "Player-Oberfläche",
                         "options": {
                             "enableVPUIPatching": "Videoplayer-UI-Patching aktivieren",
                             "previousNextBtns": "Vorheriger-/Nächster-Buttons aktivieren",
@@ -188,8 +231,7 @@
                         "options": {
                             "join": "Button \"Mitglied werden\" ausblenden",
                             "subscribe": "Button \"Abonnieren\" ausblenden",
-                            "like": "Button \"Daumen hoch\" ausblenden",
-                            "dislike": "Button \"Daumen runter\" ausblenden",
+                            "thumbs": "Buttons \"Daumen hoch\"/\"Daumen runter\" ausblenden",
                             "save": "Button \"Speichern\" ausblenden",
                             "comments": "Button \"Kommentare\" ausblenden",
                             "about": "Button \"Beschreibung\" ausblenden",
@@ -211,7 +253,8 @@
                         "subtitle": "Lege die Schritte für Anpassungen der Wiedergabegeschwindigkeit fest"
                     },
                     "remainingTime": "Restzeit anzeigen",
-                    "hideRelatedVideosPlayer": "Ähnliche Videos im Player ausblenden",
+                    "hideRelatedVideosPlayer": "Alle Videos unter dem Player ausblenden",
+                    "hideRelatedVideosPlayerSubtitle": "Entfernt den ganzen Videobereich unter einem laufenden Video, nicht nur Vorschläge. Die Warteschlange bleibt. Startseite und andere Seiten bleiben unverändert",
                     "preferredVideoCodec": {
                         "title": "Bevorzugter Videocodec",
                         "subtitle": "Wähle den bevorzugten Videocodec für die Wiedergabe"
@@ -222,8 +265,25 @@
                         "subtitle": "Lege fest, wie lange (in Sekunden) das Video pausiert wird, wenn die Bildrate angepasst wird"
                     },
                     "codecAny": "Beliebig",
+                    "enableHdr": "HDR erlauben",
+                    "enableHdrSubtitle": "Ausschalten, um HDR-Videos in der normalen (SDR-)Version abzuspielen, z. B. wenn sie zu dunkel wirken. Gilt ab dem nächsten Video",
+                    "resumeFix": "Immer dort fortsetzen, wo du aufgehört hast",
+                    "resumeFixSubtitle": "Auch bei Kacheln, die geladen wurden, bevor du das Video gesehen hast, und sonst an der alten Stelle starten",
                     "qualityAuto": "Automatisch",
-                    "finishTime": "Endzeit des Videos anzeigen"
+                    "finishTime": "Endzeit des Videos anzeigen",
+                    "stopAtPlaylistEnd": "Am Ende einer Playlist anhalten",
+                    "instantSeek": {
+                        "title": "Direktes Spulen",
+                        "subtitle": "Die Suchleiste läuft weiter, statt auf OK zu warten",
+                        "options": {
+                            "enable": "Direktes Spulen aktivieren",
+                            "delay": {
+                                "title": "Verzögerung",
+                                "subtitle": "Wie lange nach dem letzten Tastendruck gewartet wird",
+                                "value": "{{ms}} ms"
+                            }
+                        }
+                    }
                 }
             },
             "time": {
@@ -240,6 +300,7 @@
                         "title": "Angesehene Videos ausblenden",
                         "options": {
                             "enableHideWatchedVideos": "Ausblenden angesehener Videos aktivieren",
+                            "hideWatchedVideosFromHistory": "Videos aus dem Wiedergabeverlauf ebenfalls ausblenden",
                             "watchedVideosThreshold": {
                                 "title": "Schwellenwert für angesehene Videos",
                                 "subtitle": "Lege den Prozentsatz fest, ab dem Videos als angesehen gelten und ausgeblendet werden"
@@ -257,6 +318,16 @@
                                 "history": "Bibliothek → Verlauf",
                                 "more": "Mehr",
                                 "watch": "Video anschauen"
+                            },
+                            "exemptions": {
+                                "title": "Ausnahmen",
+                                "subtitle": "Playlists und Kanäle, die ihre gesehenen Videos behalten",
+                                "empty": "Keine Ausnahmen — im Langdruck-Menü eines Videos festlegen",
+                                "kinds": {
+                                    "playlist": "Playlist — auswählen, um hier wieder auszublenden",
+                                    "channelPage": "Kanalseite — auswählen, um hier wieder auszublenden",
+                                    "channelName": "Kanal, außerhalb der eigenen Seite — auswählen, um wieder auszublenden"
+                                }
                             }
                         }
                     },
@@ -284,13 +355,7 @@
                     },
                     "sortSubscriptionsByAlphabet": "Abonnements alphabetisch sortieren",
                     "disableChannelsOnSidebar": "Kanäle in der Seitenleiste deaktivieren",
-                    "playlistBatchLoad": {
-                        "title": "Playlist-Stapelladen",
-                        "loadAllAtOnce": "Alle Stapel auf einmal laden",
-                        "maxBatches": "Maximale Stapelanzahl",
-                        "maxBatchesSubtitle": "Maximale Anzahl an Stapeln, die auf einmal geladen werden (jeder Stapel = 15 Videos). Höher = vollständiger, aber langsamerer erster Ladevorgang.",
-                        "maxBatchesOption": "{{n}} Stapel (~{{videos}} Videos)"
-                    },
+                    "hideAccountOnSidebar": "Konto-Zeile über der Startseite ausblenden",
                     "hiddenPlaylists": {
                         "title": "Spezielle Playlists ausblenden",
                         "shelves": {
@@ -350,6 +415,7 @@
                     "hideChannelShelves": "Kanal-Regale ausblenden",
                     "hideMusicShelf": "Musik-Reihe ausblenden",
                     "hideSurveys": "Feedback-Umfragen ausblenden",
+                    "hidePremiumShelves": "YouTube-Premium-Regale ausblenden",
                     "sortSidebarContents": {
                         "title": "Seitenleiste sortieren",
                         "subtitle": "Ändere die Reihenfolge der Einträge in der Seitenleiste",
@@ -372,9 +438,39 @@
                         "unhide": "Auswählen, um den Kanal wieder einzublenden",
                         "empty": "Es sind keine Kanäle ausgeblendet"
                     },
+                    "subscriptionChannelFilter": {
+                        "title": "Kanäle in Abos ausblenden",
+                        "subtitle": "Kanal auswählen, um seine Videos auf der Abos-Seite (und im Abo-Teil der Zeile in der TV-Startleiste) aus- oder einzublenden. Der Kanal selbst bleibt erreichbar.",
+                        "shown": "In Abos sichtbar",
+                        "hidden": "In Abos ausgeblendet",
+                        "empty": "Keine abonnierten Kanäle gefunden",
+                        "loading": "Abonnierte Kanäle werden geladen…"
+                    },
                     "keywordHider": "Videos nach Titel-Stichwort ausblenden",
                     "hideViewCounts": "Aufrufzahlen ausblenden",
-                    "hideQualityBadges": "4K/8K- und Synchronisiert-Badges ausblenden"
+                    "hideQualityBadges": "4K/8K- und Synchronisiert-Badges ausblenden",
+                    "returnYoutubeDislike": "Return YouTube Dislike (sendet Video-IDs an returnyoutubedislike.com)",
+                    "unwedgePlayer": "Eingefrorenen Player automatisch wiederherstellen",
+                    "homeBarPreview": {
+                        "title": "Zeile in der TV-Startleiste (Smart Hub)",
+                        "subtitle": "Nur Samsung-Fernseher (Tizen) mit der TizenTube-Standalone-App, Modelle bis 2021; nicht auf Android TV. Erscheint, wenn TizenTube in der Startleiste markiert ist. Änderungen erscheinen innerhalb von 10 Minuten (Samsung erlaubt nur eine Aktualisierung pro 10 Min.).",
+                        "off": "Aus",
+                        "options": {
+                            "enable": "TizenTube-Zeile in der Startleiste anzeigen",
+                            "history": {
+                                "title": "Weiterschauen",
+                                "subtitle": "Die neuesten Videos aus deinem Verlauf, jeweils nur wenn nicht zu Ende gesehen (unter 90 %)"
+                            },
+                            "playlists": {
+                                "title": "Playlists",
+                                "subtitle": "Deine neuesten Playlists, ohne „Später ansehen“ und „Mag ich“"
+                            },
+                            "subscriptions": {
+                                "title": "Abos",
+                                "subtitle": "Nicht gesehene Videos von deiner Abo-Seite"
+                            }
+                        }
+                    }
                 }
             },
             "updater": {
@@ -483,6 +579,12 @@
             "title": "Teilen",
             "button": "Teilen",
             "qrCodeScanMessage": "Scanne den QR-Code unten, um dieses Video zu teilen."
+        },
+        "playlistEnd": {
+            "title": "Ende der Playlist",
+            "cancel": "Abbrechen",
+            "paused": "Es wird nichts weiter abgespielt",
+            "replay": "Dieses Video erneut abspielen"
         }
     },
     "videoMenu": {
@@ -499,7 +601,17 @@
         "share": "Teilen (QR-Code)",
         "playNext": "Als Nächstes abspielen",
         "removeFromPlaylist": "Aus dieser Playlist entfernen",
-        "hideChannel": "Diesen Kanal ausblenden"
+        "hideChannel": "Diesen Kanal ausblenden",
+        "showWatchedPlaylist": "Gesehene Videos in dieser Playlist anzeigen",
+        "hideWatchedPlaylistAgain": "Gesehene Videos in dieser Playlist wieder ausblenden",
+        "showWatchedChannelPage": "Gesehene Videos in diesem Kanal anzeigen",
+        "hideWatchedChannelPageAgain": "Gesehene Videos in diesem Kanal wieder ausblenden",
+        "showWatchedChannelEverywhere": "Gesehene Videos dieses Kanals anderswo anzeigen",
+        "hideWatchedChannelEverywhereAgain": "Gesehene Videos dieses Kanals anderswo wieder ausblenden",
+        "playlistMenuSubtitle": "Playlist",
+        "channelMenuSubtitle": "Kanal",
+        "markWatched": "Als gesehen markieren",
+        "playPlaylist": "Playlist abspielen"
     },
     "toasts": {
         "feedbackSent": "Feedback gesendet.",
@@ -517,14 +629,49 @@
         "networkWaiting": "Warte auf das Netzwerk… ({{seconds}}s)",
         "networkBack": "Das Netzwerk ist wieder da.",
         "networkBackReloading": "Das Netzwerk ist wieder da, die Seite wird neu geladen…",
+        "reopenAfterStandby": "TizenTube hat im Standby die Verbindung verloren. TizenTube schließen und neu öffnen, damit alles wieder mit Mod lädt.",
         "networkStillOffline": "Immer noch kein Netzwerk. Die Seite wird neu geladen, sobald es wieder da ist.",
         "networkContinuingAnyway": "Immer noch kein Netzwerk, starte trotzdem…",
         "videoPlaysNext": "Video wird als Nächstes abgespielt.",
         "channelHidden": "„{{name}}“ ist jetzt ausgeblendet.",
         "channelShownAgain": "„{{name}}“ wird wieder angezeigt.",
+        "subscriptionChannelHidden": "„{{name}}“ wird in Abos ausgeblendet.",
+        "subscriptionChannelShown": "„{{name}}“ wird in Abos wieder angezeigt.",
         "channelHideFailed": "Diese Kachel verrät nicht, zu welchem Kanal sie gehört.",
         "savedToPlaylist": "In „{{name}}“ gespeichert.",
-        "saveToPlaylistFailed": "Konnte nicht in „{{name}}“ gespeichert werden."
+        "saveToPlaylistFailed": "Konnte nicht in „{{name}}“ gespeichert werden.",
+        "hideWatchedPlaylistExempt": "Gesehene Videos bleiben in dieser Playlist sichtbar.",
+        "hideWatchedPlaylistHidingAgain": "Gesehene Videos werden in dieser Playlist wieder ausgeblendet.",
+        "hideWatchedChannelPageExempt": "Gesehene Videos bleiben auf der Seite dieses Kanals sichtbar.",
+        "hideWatchedChannelPageHidingAgain": "Gesehene Videos werden auf der Seite dieses Kanals wieder ausgeblendet.",
+        "hideWatchedChannelExempt": "„{{name}}“ behält gesehene Videos außerhalb der eigenen Kanalseite.",
+        "hideWatchedChannelHidingAgain": "Gesehene Videos von „{{name}}“ werden außerhalb der eigenen Kanalseite wieder ausgeblendet.",
+        "hideWatchedExemptionRemoved": "„{{name}}“ blendet gesehene Videos wieder aus.",
+        "markWatchedWorking": "YouTube wird mitgeteilt, dass dies gesehen wurde…",
+        "markWatchedOnAccount": "Im Konto als gesehen markiert — andere Geräte blenden es ebenfalls aus.",
+        "markWatchedFailed": "YouTube hat das nicht übernommen, daher wurde nichts ausgeblendet — es bleibt hier und auf anderen Geräten unverändert.",
+        "dnsNotice": {
+            "title": "Videos können nicht laden",
+            "tv": "Die Namensauflösung (DNS) des Fernsehers antwortet nicht. Deine DNS-Server antworten, also hängt der Fernseher selbst. Wenn es nicht von selbst zurückkommt, starte den Fernseher neu.",
+            "servers": "Kein DNS-Server antwortet dem Fernseher ({{servers}}). Prüfe das Netzwerk und die DNS-Server.",
+            "unknown": "Die Namensauflösung (DNS) des Fernsehers antwortet nicht.",
+            "recovered": "DNS antwortet wieder. Öffne das Video neu, falls es noch hängt."
+        }
+    },
+    "general": {
+        "dislikes": "Dislikes",
+        "countSuffix": {
+            "thousand": " Tsd.",
+            "million": " Mio.",
+            "billion": " Mrd."
+        }
+    },
+    "homeBarPreview": {
+        "sections": {
+            "continue": "Weiterschauen",
+            "playlists": "Deine Playlists",
+            "subscriptions": "Neu in deinen Abos"
+        }
     },
     "settingsTransfer": {
         "title": "Einstellungen übertragen",

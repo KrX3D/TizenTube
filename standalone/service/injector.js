@@ -24,6 +24,8 @@ const standaloneVersion = tizen.application.getAppInfo().version;
 // doing by reopening ~5 times). This makes the service retry automatically
 // instead, the way TizenBrew does.
 let _activeSessionId = 0;
+// How long a launch waits for the CDN before injecting the kept copy instead.
+const KEPT_AFTER_MS = 2000;
 const MAX_RETRY_ATTEMPTS = 10;
 const RETRY_DELAY_MS = 750;
 
@@ -38,6 +40,18 @@ const RETRY_DELAY_MS = 750;
 // Silence is therefore handled by the ordinary session machinery again: the
 // 20s safety net notices, retryOrGiveUp counts it as one attempt, and the app
 // is relaunched once per attempt rather than eight times.
+//
+// When an attempt ended with no answer at all to `shell:0 debug`, the next one
+// first asks the TV to stop the app (`shell:0 kill <appId>`), then launches it.
+// Seen on the 6.5 TV (Dec 3): after the TV woke with an old debug session still
+// running and the app was updated over it, every `shell:0 debug` went
+// unanswered, across reinstall and reboot. Opening another app (TizenBrew
+// Installer, whose service never touches sdb unless it installs) cleared it,
+// which points at a stuck app instance rather than at sdb itself. Same app id
+// as the debug launch, so the services of this package are not touched.
+// Untested on a stuck TV; the raw answer is logged to find out whether it helps.
+let _debugShellSilent = false;
+const KILL_ANSWER_WAIT_MS = 3000;
 
 // On this path the page is real https://youtube.com, so a page-initiated
 // fetch to http://localhost:8099 (logServer.js's normal standalone relay) is
@@ -88,8 +102,71 @@ function serveBridgeRequest(client, request) {
         .catch((err) => answer({ error: String((err && err.message) || err) }));
 }
 
+// The TV home bar row (mods/features/homeBarPreview.js) and the tile a launch
+// came from. Set by index.js, which owns the file and the pending action.
+let _homeBarHooks = null;
+function setHomeBarHooks(hooks) { _homeBarHooks = hooks && typeof hooks === 'object' ? hooks : null; }
+
+// The page's CDP session while it is up, for remote access (remoteAccess.js):
+// running code from a notebook and handing the page its remote address.
+let _pageClient = null;
+
+// Remote access state the page asked for, and what to tell it back. Set by
+// index.js; the poll below carries both directions.
+let _remoteHooks = null;
+function setRemoteAccessHooks(hooks) { _remoteHooks = hooks && typeof hooks === 'object' ? hooks : null; }
+
+// The service's DNS watch, handed to the page as window.__ttDnsState on each
+// poll for mods/features/dnsNotice.js. Set by index.js.
+let _dnsStateHook = null;
+function setDnsStateHook(fn) { _dnsStateHook = typeof fn === 'function' ? fn : null; }
+
+const EVAL_TIMEOUT_MS = 30000;
+
+/**
+ * Runs code from the remote page in the YouTube page. Promise of
+ * { value } or { error }, or null when no page session is up.
+ * A returned promise is awaited by polling, since awaitPromise is not
+ * something this Cobalt's CDP is known to support.
+ */
+function evaluateInPage(code) {
+    const client = _pageClient;
+    if (!client) return null;
+    const id = 'e' + Date.now() + Math.floor(Math.random() * 1e6);
+    const fmt = 'function(v){ if (v === undefined) return "undefined"; if (typeof v === "function") return String(v); if (v && typeof v.nodeType === "number") return String(v.outerHTML || v.nodeName).slice(0, 5000); try { var s = JSON.stringify(v, null, 2); return s === undefined ? String(v) : s; } catch (e) { return String(v); } }';
+    const expression = '(function(){ var fmt = ' + fmt + '; var store = window.__ttRemoteEval || (window.__ttRemoteEval = {}); try {'
+        + ' var r = (0, eval)(' + JSON.stringify(code) + ');'
+        + ' if (r && typeof r.then === "function") { store[' + JSON.stringify(id) + '] = null;'
+        + '  r.then(function(v){ store[' + JSON.stringify(id) + '] = { value: fmt(v) }; }, function(e){ store[' + JSON.stringify(id) + '] = { error: String(e && e.stack || e) }; });'
+        + '  return JSON.stringify({ pending: true }); }'
+        + ' return JSON.stringify({ value: fmt(r) });'
+        + ' } catch (e) { return JSON.stringify({ error: String(e && e.stack || e) }); } })()';
+    const read = (expr) => client.Runtime.evaluate({ expression: expr, returnByValue: true }).then(r => {
+        if (r && r.exceptionDetails) return { error: String((r.exceptionDetails.exception && r.exceptionDetails.exception.description) || r.exceptionDetails.text || 'exception') };
+        const v = r && r.result && r.result.value;
+        try { return JSON.parse(v); } catch (e) { return { value: String(v) }; }
+    });
+    return read(expression).then(first => {
+        if (!first || !first.pending) return first;
+        const started = Date.now();
+        const take = '(function(){ var s = window.__ttRemoteEval || {}; var v = s[' + JSON.stringify(id) + ']; if (v) delete s[' + JSON.stringify(id) + ']; return JSON.stringify(v || { pending: true }); })()';
+        return new Promise(resolve => {
+            const tick = () => {
+                read(take).then(r => {
+                    if (r && !r.pending) return resolve(r);
+                    if (Date.now() - started > EVAL_TIMEOUT_MS) return resolve({ error: 'Promise did not settle within 30 s' });
+                    setTimeout(tick, 250);
+                }, () => resolve({ error: 'Lost the connection to the YouTube page while waiting for the promise' }));
+            };
+            tick();
+        });
+    });
+}
+
 function pollLogQueue(client, relayLog) {
     if (typeof relayLog !== 'function') return;
+    _pageClient = client;
+    client.on('disconnect', () => { if (_pageClient === client) _pageClient = null; });
 
     // The interval below has no lifecycle tied to the CDP connection it
     // depends on. Confirmed on-device: once that connection closes (page
@@ -111,8 +188,8 @@ function pollLogQueue(client, relayLog) {
     // Lower frequency (2s) and a smaller worst-case payload (logServer.js's
     // MAX_QUEUE) both reduce that per-poll cost.
     // A syslog problem is reported by the service through logServiceEvent,
-    // which relays to the PC receiver script — precisely the thing a syslog
-    // user does not have running. Push the message into the page instead, so
+    // which only reaches the remote access page, usually closed. Push the
+    // message into the page as well, so
     // the on-screen debug console shows it. Each distinct message goes once:
     // a syslog target that is down otherwise produces one per frame.
     const reportedSyslogProblems = new Set();
@@ -127,13 +204,31 @@ function pollLogQueue(client, relayLog) {
         }).catch(() => { });
     };
 
+    // Whether the remote access page is open. Set on every poll, inside the
+    // drain below: pushing it only on change lost it whenever the page
+    // reloaded (a new context starts without it), so page lines stopped
+    // reaching that page until it was closed and reopened. The page sends
+    // its log lines for that page only while true (mods/features/logServer.js).
+    const remoteViewer = () => {
+        if (!_remoteHooks || typeof _remoteHooks.viewer !== 'function') return null;
+        try { return !!_remoteHooks.viewer(); } catch (e) { return false; }
+    };
+
+    const dnsState = () => {
+        if (!_dnsStateHook) return '';
+        try { return ' window.__ttDnsState = ' + JSON.stringify(_dnsStateHook()) + ';'; } catch (e) { return ''; }
+    };
+
     let consecutiveFailures = 0;
     const interval = setInterval(() => {
+        const viewer = remoteViewer();
         client.Runtime.evaluate({
             // Both queues are drained in the same round-trip: syslog adds no
             // extra evaluate() and so no extra in-page cost, which matters
             // because this poll already competes with YouTube's own rendering.
-            expression: '(function(){ var q = window.__ttLogQueue || []; window.__ttLogQueue = []; var s = window.__ttSyslogQueue || []; window.__ttSyslogQueue = []; var r = window.__ttRequestQueue || []; window.__ttRequestQueue = []; return JSON.stringify({ logs: q, syslog: s, requests: r }); })()',
+            // The home bar row rides along: set by homeBarPreview.js when it
+            // changes, so it is null on almost every poll and costs nothing.
+            expression: '(function(){ window.__ttInjectorSeenAt = Date.now();' + (viewer === null ? '' : ' window.__ttRemoteViewer = ' + viewer + ';') + dnsState() + ' var q = window.__ttLogQueue || []; window.__ttLogQueue = []; var s = window.__ttSyslogQueue || []; window.__ttSyslogQueue = []; var h = window.__ttHomeBarPreview || null; window.__ttHomeBarPreview = null; var r = window.__ttRemoteAccess || null; window.__ttRemoteAccess = null; var rq = window.__ttRequestQueue || []; window.__ttRequestQueue = []; return JSON.stringify({ logs: q, syslog: s, homeBar: h, remote: r, requests: rq }); })()',
             returnByValue: true
         }).then(result => {
             consecutiveFailures = 0;
@@ -144,7 +239,20 @@ function pollLogQueue(client, relayLog) {
             // Older injected bundles returned a bare array of log entries.
             const entries = Array.isArray(drained) ? drained : (drained.logs || []);
             for (const entry of entries) {
-                relayLog(entry, entry.__ttLogHost, entry.__ttLogPort);
+                relayLog(entry);
+            }
+            if (!Array.isArray(drained) && typeof drained.homeBar === 'string' && _homeBarHooks && typeof _homeBarHooks.store === 'function') {
+                try { _homeBarHooks.store(drained.homeBar); } catch (e) { }
+            }
+            if (!Array.isArray(drained) && drained.remote && _remoteHooks && typeof _remoteHooks.apply === 'function') {
+                let remoteInfo = null;
+                try { remoteInfo = _remoteHooks.apply(drained.remote); } catch (e) { }
+                if (remoteInfo) {
+                    client.Runtime.evaluate({
+                        expression: 'window.__ttRemoteInfo = ' + JSON.stringify(remoteInfo) + '; try { window.dispatchEvent(new Event("tt-remote-info")); } catch (e) { }',
+                        returnByValue: true
+                    }).catch(() => { });
+                }
             }
             if (_relaySyslog) {
                 for (const item of (Array.isArray(drained) ? [] : (drained.syslog || []))) {
@@ -156,11 +264,122 @@ function pollLogQueue(client, relayLog) {
             }
         }).catch(() => {
             consecutiveFailures++;
-            if (consecutiveFailures >= 3) clearInterval(interval);
+            if (consecutiveFailures >= 3) {
+                clearInterval(interval);
+                if (_pageClient === client) _pageClient = null;
+            }
         });
     }, 2000);
 
     client.on('disconnect', () => clearInterval(interval));
+}
+
+// Reconnecting after an injected session's CDP connection dropped (seen after
+// a night in standby): every REATTACH_DELAY_MS, up to REATTACH_MAX_TRIES in a
+// row while the port does not answer, which is what a closed app looks like.
+// A new launch (startDebugger bumps _activeSessionId) ends it.
+const REATTACH_DELAY_MS = 3000;
+const REATTACH_MAX_TRIES = 100;
+
+// Where the running app's debug port is kept, so a service started fresh by
+// the page (index.js onRequest, ttReattach) can find the app again.
+let _portStore = null;
+function setDebugPortStore(store) { _portStore = store && typeof store.read === 'function' ? store : null; }
+
+/**
+ * Reconnect to the app's last known debug port. Asked for by the page when it
+ * wakes to find no injector: the whole service had gone, and this one was
+ * just started for it. Tries for about a minute.
+ */
+function reattachSaved(relayLog) {
+    const log = (level, message) => {
+        if (typeof relayLog === 'function') relayLog({ ts: new Date().toISOString(), level, context: 'Injector', message });
+    };
+    let saved = null;
+    try { saved = _portStore ? _portStore.read() : null; } catch (e) { }
+    if (!saved || !saved.port) {
+        log('WARN', 'reattach requested, but no debug port is known');
+        return false;
+    }
+    if (_injectedSession) {
+        log('INFO', 'reattach requested, but a session is already attached');
+        return true;
+    }
+    log('INFO', 'reattach requested: reconnecting to ' + saved.host + ':' + saved.port);
+    const getModFile = () => {
+        const kept = _cache ? _cache.read() : null;
+        if (kept) return Promise.resolve(kept.source);
+        return fetch(USERSCRIPT_UNPINNED).then(res => res.text());
+    };
+    reattach(saved.host, saved.port, relayLog, _activeSessionId, getModFile, REATTACH_MAX_TRIES - 20);
+    return true;
+}
+
+function injectionPrelude() {
+    return `window.__ttStandalone = true;\nwindow.__tizenTubeStandaloneVersion = ${JSON.stringify(standaloneVersion)};\nwindow.__ttLaunchAction = null;\n`;
+}
+
+function reattach(host, port, relayLog, sessionId, getModFile, tries) {
+    const log = (level, message) => {
+        if (typeof relayLog === 'function') relayLog({ ts: new Date().toISOString(), level, context: 'Injector', message });
+    };
+    if (sessionId !== _activeSessionId) return;
+    if (tries >= REATTACH_MAX_TRIES) {
+        log('WARN', 'CDP port ' + port + ' did not answer for ' + Math.round(REATTACH_MAX_TRIES * REATTACH_DELAY_MS / 1000) + ' s; the app is probably closed, stopped reconnecting');
+        return;
+    }
+    const again = () => reattach(host, port, relayLog, sessionId, getModFile, tries + 1);
+    setTimeout(() => {
+        if (sessionId !== _activeSessionId) return;
+        fetch(`http://${host}:${port}/json`).then(() => {
+            if (sessionId !== _activeSessionId) return;
+            const emitter = CDP({ host, port, local: true }, client => {
+                if (sessionId !== _activeSessionId) {
+                    try { client.close(); } catch (e) { }
+                    return;
+                }
+                log('INFO', 'CDP reconnected to port ' + port + ' after ' + tries + ' tries');
+                _injectedSession = true;
+                let pollStarted = false;
+                const startPoll = () => {
+                    if (pollStarted) return;
+                    pollStarted = true;
+                    pollLogQueue(client, relayLog);
+                };
+                client.on('disconnect', () => {
+                    if (sessionId !== _activeSessionId) return;
+                    _injectedSession = false;
+                    log('WARN', 'CDP connection closed again; reconnecting to port ' + port);
+                    reattach(host, port, relayLog, sessionId, getModFile, 0);
+                });
+                // Runtime.enable reports the contexts that already exist too.
+                // The page still carrying the mod must not get a second copy,
+                // so each context is asked first.
+                client.on('Runtime.executionContextCreated', m => {
+                    // A launch since then owns the page now.
+                    if (sessionId !== _activeSessionId) {
+                        try { client.close(); } catch (e) { }
+                        return;
+                    }
+                    const auxData = (m.context && m.context.auxData) || {};
+                    if (auxData.isDefault === false) return;
+                    const contextId = m.context.id;
+                    client.Runtime.evaluate({ expression: 'window.__ttStandalone === true', contextId, returnByValue: true }).then(r => {
+                        if (r && r.result && r.result.value === true) {
+                            startPoll();
+                            return;
+                        }
+                        return getModFile().then(modFile => client.Runtime.evaluate({ expression: injectionPrelude() + modFile, contextId })).then(() => {
+                            log('INFO', 'Injection after reconnect succeeded for contextId=' + contextId);
+                            startPoll();
+                        });
+                    }).catch(e => log('WARN', 'Injection after reconnect failed for contextId=' + contextId + ': ' + (e && e.message || e)));
+                });
+                client.Runtime.enable().catch(() => { });
+            });
+            if (emitter && typeof emitter.on === 'function') emitter.on('error', again);
+        }).catch(again);
+    }, REATTACH_DELAY_MS);
 }
 
 function retryOrGiveUp(sessionId, attempt, args, relayLog, reason) {
@@ -180,6 +399,157 @@ function retryOrGiveUp(sessionId, attempt, args, relayLog, reason) {
         relayLog({ ts: new Date().toISOString(), level: 'INFO', context: 'Injector', message: `Retrying (attempt ${attempt + 1}/${MAX_RETRY_ATTEMPTS}) after: ${reason}` });
     }
     setTimeout(() => startDebugger(args, relayLog, sessionId, attempt + 1), RETRY_DELAY_MS);
+}
+
+// Which userscript to inject, and why it is not simply "the latest one".
+//
+// This fetched https://cdn.jsdelivr.net/npm/@krx3d/tizentube2/dist/userScript.js
+// — the unversioned path — and that URL is only as current as jsDelivr's own
+// resolution of "latest", which it caches for twelve hours (s-maxage=43200).
+//
+// Captured: four hours after a publish that URL was still serving the release
+// before it, so every TV loaded a userscript a version behind. Diagnostics
+// merged that afternoon were not running on any of them, and their absence
+// read as the features being broken rather than as never having arrived.
+// Two sessions went into looking for faults in code that was not on the
+// device. The proxy path at least appends ?ver= to defeat the TV's own cache;
+// that does nothing about this, because the staleness is in the CDN's idea of
+// which version latest is.
+//
+// So the version is asked of the registry, which has no such cache, and the
+// bundle is then fetched from a pinned path. A pinned path is immutable: once
+// resolved it cannot be stale. If the registry cannot be reached the
+// unversioned URL is used exactly as before, since injecting a slightly old
+// userscript is far better than injecting none.
+const USERSCRIPT_PKG = '@krx3d/tizentube2';
+const USERSCRIPT_UNPINNED = 'https://cdn.jsdelivr.net/npm/' + USERSCRIPT_PKG + '/dist/userScript.js';
+const VERSION_LOOKUP_TIMEOUT_MS = 5000;
+// Re-asked at most this often. Besides each launch, the service asks once per
+// KEPT_REFRESH_MS (index.js) to refresh the kept copy; nothing polls faster.
+const VERSION_CACHE_MS = 600000;
+
+let _pinnedUrl = null;
+let _pinnedVersion = null;
+let _pinnedAt = 0;
+
+// Supplied by index.js, which owns the filesystem side. Absent until it is
+// set, and everything below treats that as "no copy", so the order falls back
+// to exactly what it was before.
+let _cache = null;
+
+function setUserScriptCache(cache) {
+    _cache = (cache && typeof cache.read === 'function' && typeof cache.write === 'function')
+        ? cache
+        : null;
+}
+
+/**
+ * The URL to fetch the userscript from, pinned to a version when possible.
+ *
+ * Returns an object rather than a string so the caller can log which version
+ * it injected — the absence of that one line is what made a version skew take
+ * two sessions to notice.
+ */
+function userScriptSource() {
+    if (_pinnedUrl && (Date.now() - _pinnedAt) < VERSION_CACHE_MS) {
+        return Promise.resolve({ url: _pinnedUrl, version: _pinnedVersion, pinned: true });
+    }
+    const unpinned = { url: USERSCRIPT_UNPINNED, version: null, pinned: false };
+    let settled = false;
+    return new Promise((resolve) => {
+        const giveUp = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            resolve(unpinned);
+        }, VERSION_LOOKUP_TIMEOUT_MS);
+
+        fetch('https://registry.npmjs.org/' + USERSCRIPT_PKG + '/latest', {
+            headers: { accept: 'application/json', 'cache-control': 'no-cache' }
+        })
+            .then((res) => (res && res.ok ? res.json() : null))
+            .then((doc) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(giveUp);
+                const version = doc && typeof doc.version === 'string' ? doc.version : '';
+                // Anything that is not a plain version becomes part of a URL
+                // this then fetches, so it is checked rather than trusted.
+                if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(version)) {
+                    resolve(unpinned);
+                    return;
+                }
+                _pinnedVersion = version;
+                _pinnedUrl = 'https://cdn.jsdelivr.net/npm/' + USERSCRIPT_PKG + '@' + version + '/dist/userScript.js';
+                _pinnedAt = Date.now();
+                resolve({ url: _pinnedUrl, version: version, pinned: true });
+            })
+            .catch(() => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(giveUp);
+                resolve(unpinned);
+            });
+    });
+}
+
+// Generous: nothing waits on this, and the 5.5 TV needs about 12 s for the
+// bundle at launch.
+const KEPT_REFRESH_TIMEOUT_MS = 120000;
+let _keptRefreshRunning = false;
+
+/**
+ * Brings the kept copy up to the version npm calls latest, outside any launch.
+ *
+ * A launch only waits KEPT_AFTER_MS for the CDN before injecting the kept
+ * copy, and on the 5.5 TV the CDN takes about 12 s, so a new release only
+ * ran from the launch after the one that downloaded it. Refreshing the copy
+ * while the service idles means the next launch already has it. Downloads
+ * only when the versions differ; resolves to true when the copy was replaced.
+ */
+function refreshKeptUserScript(relayLog) {
+    if (!_cache || _keptRefreshRunning) return Promise.resolve(false);
+    _keptRefreshRunning = true;
+    const log = (level, message) => {
+        if (typeof relayLog === 'function') {
+            relayLog({ ts: new Date().toISOString(), level: level, context: 'Injector', message: message });
+        }
+    };
+    let version = null;
+    return userScriptSource()
+        .then((src) => {
+            // Without a version there is nothing to compare, and the
+            // unversioned URL cannot say which release it served.
+            if (!src.pinned || !src.version) return false;
+            version = src.version;
+            const kept = _cache.read();
+            if (kept && kept.version === version) return false;
+            return fetch(src.url, { timeout: KEPT_REFRESH_TIMEOUT_MS })
+                .then((res) => {
+                    if (!res || !res.ok) {
+                        throw new Error('HTTP ' + (res ? res.status : 'no response') + ' at ' + src.url);
+                    }
+                    return res.text();
+                })
+                .then((text) => {
+                    if (!text || text.length < 10000) {
+                        throw new Error('only ' + (text ? text.length : 0) + ' bytes at ' + src.url);
+                    }
+                    if (!_cache.write(version, text)) return false;
+                    log('INFO', 'kept userscript refreshed in the background: '
+                        + (kept ? kept.version : 'none') + ' -> ' + version + ', used from the next launch');
+                    return true;
+                });
+        })
+        .catch((err) => {
+            // Retried on the next round; a launch still fetches on its own.
+            log('WARN', 'background refresh of the kept userscript'
+                + (version ? ' to ' + version : '') + ' failed: ' + (err && err.message || err));
+            return false;
+        })
+        .then((replaced) => {
+            _keptRefreshRunning = false;
+            return replaced;
+        });
 }
 
 const CONNECT_PROBE_MAX_ATTEMPTS = 20;
@@ -279,6 +649,11 @@ function connectToDebugger(host, port, args, relayLog, sessionId, attempt, probe
                     }
                     retryOrGiveUp(sessionId, attempt, args, relayLog, 'CDP disconnected before injection succeeded');
                 } else if (sessionId === _activeSessionId) {
+                    // Was silent: after a night in standby the page came back
+                    // without the mod and nothing said the injector had gone.
+                    if (typeof relayLog === 'function') {
+                        relayLog({ ts: new Date().toISOString(), level: 'WARN', context: 'Injector', message: 'CDP connection closed after injection; reconnecting to port ' + port + ' so a reload still gets the mod' });
+                    }
                     // The session's CDP connection has now genuinely ended
                     // (the injected youtube.com/tv session is over) — only
                     // now is it safe to clear isConnecting. See the comment
@@ -286,6 +661,9 @@ function connectToDebugger(host, port, args, relayLog, sessionId, attempt, probe
                     // succeeds.
                     isConnecting = false;
                     _injectedSession = false;
+                    // The app is still running in debug mode on this port, so
+                    // the connection can simply be opened again — no relaunch.
+                    reattach(host, port, relayLog, sessionId, () => currentModFile(), 0);
                 }
             });
 
@@ -362,7 +740,140 @@ function connectToDebugger(host, port, args, relayLog, sessionId, attempt, probe
             // id"), losing the race — worse on slower hardware (5.5).
             // Started immediately (not lazily on first context) so it's
             // already in flight/cached by the time any context appears.
-            const modFilePromise = fetch('https://cdn.jsdelivr.net/npm/@krx3d/tizentube2/dist/userScript.js').then(res => res.text());
+            // A pinned URL can 404, and this used to inject the 404.
+            //
+            // The version comes from the npm registry, which has it the moment
+            // it is published. jsDelivr has to pull it from npm afterwards, and
+            // that is not instant: measured on one release, the pinned path
+            // answered 404 or 502 for every attempt across three and a half
+            // minutes before catching up. For that whole window this TV asks
+            // npm, is told 1.30.930, builds the pinned URL, and gets an error
+            // page.
+            //
+            // res.ok was never checked, so res.text() handed back the body of
+            // that error page and it was injected as the userscript. Not a
+            // failed injection — a successful injection of nothing useful,
+            // which looks from the sofa like TizenTube simply not loading.
+            //
+            // So the response is checked, and a pinned URL that will not serve
+            // falls back to the unversioned one. That is slightly stale by
+            // design — jsDelivr caches its idea of "latest" for twelve hours —
+            // and slightly stale is worth far more than an error page.
+            // The kept copy, or the unversioned URL if there is none.
+            //
+            // In that order, because the unversioned URL is the only thing
+            // here whose age is unknown — jsDelivr caches "latest" for twelve
+            // hours — while a kept copy is some exact release that was
+            // fetched and size-checked. An older release that says which one
+            // it is beats a newer-looking one that does not.
+            const afterPinnedFailed = (src, why) => {
+                const kept = _cache ? _cache.read() : null;
+                if (kept) {
+                    if (typeof relayLog === 'function') {
+                        relayLog({
+                            ts: new Date().toISOString(), level: 'WARN', context: 'Injector',
+                            message: 'pinned userscript ' + src.version + ' ' + why
+                                + ' Using the copy kept on this TV instead: ' + kept.version
+                                + (kept.version === src.version
+                                    ? ' — the same release, so nothing is lost.'
+                                    : ' — an older release than the ' + src.version + ' this install expects.')
+                        });
+                    }
+                    return Promise.resolve(kept.source);
+                }
+                if (typeof relayLog === 'function') {
+                    relayLog({
+                        ts: new Date().toISOString(), level: 'WARN', context: 'Injector',
+                        message: 'pinned userscript ' + src.version + ' ' + why
+                            + ' No copy is kept on this TV yet, so falling back to the unversioned URL,'
+                            + ' whose age is unknown — jsDelivr caches it for twelve hours.'
+                    });
+                }
+                return fetchUserScript({ url: USERSCRIPT_UNPINNED, version: null, pinned: false }, false);
+            };
+
+            const fetchUserScript = (src, allowFallback) => {
+                return fetch(src.url).then((res) => {
+                    if (!res || !res.ok) {
+                        const status = res ? res.status : 'no response';
+                        if (allowFallback && src.pinned) {
+                            return afterPinnedFailed(src, 'gave HTTP ' + status + ' at ' + src.url
+                                + ' — jsDelivr has probably not pulled it from npm yet.');
+                        }
+                        throw new Error('userscript fetch failed with HTTP ' + status + ' at ' + src.url);
+                    }
+                    return res.text().then((text) => {
+                        // An error page is not always an error status. Anything
+                        // this short is not the bundle, which is megabytes.
+                        if (!text || text.length < 10000) {
+                            if (allowFallback && src.pinned) {
+                                return afterPinnedFailed(src, 'returned only '
+                                    + (text ? text.length : 0) + ' bytes, which cannot be the bundle.');
+                            }
+                            throw new Error('userscript body was only ' + (text ? text.length : 0) + ' bytes');
+                        }
+                        // The one line whose absence cost two sessions: what was
+                        // actually injected, and from where.
+                        if (typeof relayLog === 'function') {
+                            relayLog({
+                                ts: new Date().toISOString(), level: 'INFO', context: 'Injector',
+                                message: 'userscript ' + (src.version || 'unpinned') + ' fetched from '
+                                    + src.url + ' (' + text.length + ' bytes)'
+                            });
+                        }
+                        // Kept only for a pinned fetch: a copy is useful
+                        // because it is a known release, and the unversioned
+                        // URL cannot say which one it served.
+                        if (src.pinned && src.version && _cache) {
+                            try { _cache.write(src.version, text); } catch (e) { }
+                        }
+                        return text;
+                    });
+                });
+            };
+
+            const networkModFile = userScriptSource().then((src) => fetchUserScript(src, true));
+            // The page is already loading without the mod while this fetches.
+            // Measured on the 5.0 TV: 12 s from launch to the CDN answering,
+            // all of it plain YouTube with ads on screen. With a copy kept on
+            // the TV, wait only briefly for the network and use the copy if it
+            // is slower; the network result still updates the copy for next
+            // time (fetchUserScript writes it).
+            const modFilePromise = (() => {
+                const kept = _cache ? _cache.read() : null;
+                if (!kept) return networkModFile;
+                return new Promise((resolve) => {
+                    let settled = false;
+                    const useKept = (why) => {
+                        if (settled) return;
+                        settled = true;
+                        if (typeof relayLog === 'function') {
+                            relayLog({ ts: new Date().toISOString(), level: 'INFO', context: 'Injector', message: 'using the userscript kept on this TV (' + kept.version + '): ' + why });
+                        }
+                        resolve(kept.source);
+                    };
+                    const timer = setTimeout(() => useKept('the CDN took longer than ' + KEPT_AFTER_MS + ' ms'), KEPT_AFTER_MS);
+                    networkModFile.then((text) => {
+                        if (settled) return;
+                        settled = true;
+                        clearTimeout(timer);
+                        resolve(text);
+                    }, (err) => {
+                        clearTimeout(timer);
+                        useKept('the CDN failed: ' + (err && err.message || err));
+                    });
+                });
+            })();
+            // modFilePromise settles once, so when the kept copy won the race
+            // every later context of this session got that old copy too, even
+            // after the CDN had delivered the new one a second later. Seen on
+            // the 6.5 TV: kept 1.31.800 won by 1 s at 09:00, 1.31.840 arrived
+            // at 09:00:14, and both wake reloads that day (10:19, 13:18) still
+            // injected 1.31.800. Later contexts (reloads, reattach) now take
+            // the network copy once it is there.
+            let networkModFileText = null;
+            networkModFile.then((text) => { networkModFileText = text; }, () => { });
+            const currentModFile = () => modFilePromise.then((modFile) => networkModFileText || modFile);
 
             client.on('Runtime.executionContextCreated', m => {
                 // Matches TizenBrew's own debugger.js: only inject into the
@@ -387,12 +898,17 @@ function connectToDebugger(host, port, args, relayLog, sessionId, attempt, probe
                 // the safety net as "CDP disconnected before injection
                 // succeeded" and relaunched the app, ten times over.
                 if (auxData.isDefault === false) return;
-                modFilePromise.then(modFile => {
+                currentModFile().then(modFile => {
                     // Marker so the userscript can tell it's running under this
                     // standalone app even though this path loads real youtube.com
                     // directly (window.location.hostname isn't 'localhost' here,
                     // unlike the proxy path).
-                    return client.Runtime.evaluate({ expression: `window.__ttStandalone = true;\nwindow.__tizenTubeStandaloneVersion = ${JSON.stringify(standaloneVersion)};\n` + modFile, contextId: m.context.id });
+                    // A home bar tile's request, if the app was started from one;
+                    // homeBarPreview.js opens it. JSON.stringify, so nothing in
+                    // it can become code.
+                    let launchAction = null;
+                    try { launchAction = _homeBarHooks && typeof _homeBarHooks.launchAction === 'function' ? _homeBarHooks.launchAction() : null; } catch (e) { }
+                    return client.Runtime.evaluate({ expression: `window.__ttStandalone = true;\nwindow.__tizenTubeStandaloneVersion = ${JSON.stringify(standaloneVersion)};\nwindow.__ttLaunchAction = ${JSON.stringify(launchAction)};\n` + modFile, contextId: m.context.id });
                 }).then(() => {
                     injected = true;
                     // Exempts this session from the stale guard: once injected it
@@ -510,6 +1026,50 @@ function connectToDebugger(host, port, args, relayLog, sessionId, attempt, probe
 
 const CAN_CONNECT_MAX_ATTEMPTS = 10;
 const CAN_CONNECT_RETRY_DELAY_MS = 500;
+
+// A refused connection is the daemon not being up yet, which on a cold boot it
+// is not.
+//
+// Reported four times: the app opens, YouTube loads, the mod is not there,
+// and restarting the app fixes it. The log of one such launch, filed under
+// the generic name because the page never came up to say which TV it was:
+//
+//   06:33:06  canConnectToDaemon attempt 1/10 failed, retrying:
+//             connect ECONNREFUSED 127.0.0.1:8001
+//   …          attempts 2 through 10, all the same
+//   06:33:11  giving up after 10 attempts
+//   06:33:11  getState → {"canConnectToDaemon":false,…}
+//
+// Ten attempts half a second apart is five seconds, and then the CDP path
+// stands down for the rest of the service run. Five seconds is simply not
+// long enough for the Tizen developer daemon to come up on a TV that has
+// just been switched on — the app is started by the system at the same time
+// as everything else, and nothing makes port 8001 ready first. A restart
+// works because by then the daemon has been listening for minutes.
+//
+// So a refusal gets its own, much longer budget. It is the one error that
+// means "not yet" rather than "not ever": the port is closed, which is what a
+// service that has not finished starting looks like. Anything else — a
+// timeout, a parse failure, a response without a device block — keeps the
+// original ten attempts, because those describe a daemon that answered badly
+// rather than one that has not answered at all.
+//
+// Ninety seconds, in half-second steps. Long enough to cover a slow boot,
+// and it costs nothing on a TV that was already on: the first attempt
+// succeeds and none of this is reached.
+const REFUSED_MAX_ATTEMPTS = 180;
+
+/** Whether this failure means the daemon is not listening yet. */
+function isConnectionRefused(err) {
+    try {
+        const code = err && (err.code || (err.cause && err.cause.code));
+        if (code === 'ECONNREFUSED') return true;
+        // node-fetch wraps it, and the code is not always carried through.
+        return /ECONNREFUSED/.test(String((err && err.message) || ''));
+    } catch (_) {
+        return false;
+    }
+}
 
 // getState (index.js) polls this every ~1s during normal operation, so it
 // must always resolve quickly — never reject, never hang indefinitely.
@@ -639,14 +1199,36 @@ function canConnectToDaemon(relayLog, attempt) {
             noteDaemonShape(device, relayLog, verdict);
             return { canConnectToDaemon: verdict, ip: device.ip || null, isConnecting };
         }).catch(e => {
-            if (attempt >= CAN_CONNECT_MAX_ATTEMPTS) {
+            // A refused connection waits much longer than anything else: see
+            // REFUSED_MAX_ATTEMPTS. The budget is chosen per failure rather
+            // than once, so a boot that refuses for a minute and then answers
+            // badly still gets the short budget for the bad answers.
+            const refused = isConnectionRefused(e);
+            const budget = refused ? REFUSED_MAX_ATTEMPTS : CAN_CONNECT_MAX_ATTEMPTS;
+            if (attempt >= budget) {
                 if (typeof relayLog === 'function') {
-                    relayLog({ ts: new Date().toISOString(), level: 'ERROR', context: 'Injector', message: `canConnectToDaemon giving up after ${CAN_CONNECT_MAX_ATTEMPTS} attempts: ${e && e.message || e}` });
+                    relayLog({
+                        ts: new Date().toISOString(), level: 'ERROR', context: 'Injector',
+                        message: `canConnectToDaemon giving up after ${budget} attempts`
+                            + (refused ? ` (${Math.round(budget * CAN_CONNECT_RETRY_DELAY_MS / 1000)}s of a refused port 8001,`
+                                + ' so the developer daemon never came up)' : '')
+                            + `: ${e && e.message || e}`
+                    });
                 }
                 return { canConnectToDaemon: false, ip: null, isConnecting };
             }
-            if (typeof relayLog === 'function') {
-                relayLog({ ts: new Date().toISOString(), level: 'ERROR', context: 'Injector', message: `canConnectToDaemon attempt ${attempt + 1}/${CAN_CONNECT_MAX_ATTEMPTS} failed, retrying: ${e && e.message || e}` });
+            // Only the occasional one is logged while waiting out a refusal.
+            // A hundred and eighty lines saying the port is still closed would
+            // bury the one that matters, and the count is in each line anyway.
+            const worthLogging = !refused || attempt === 0 || (attempt + 1) % 20 === 0;
+            if (typeof relayLog === 'function' && worthLogging) {
+                relayLog({
+                    ts: new Date().toISOString(), level: refused ? 'WARN' : 'ERROR', context: 'Injector',
+                    message: `canConnectToDaemon attempt ${attempt + 1}/${budget} failed, retrying`
+                        + (refused ? ' — port 8001 is closed, which is what a developer daemon that has'
+                            + ' not finished starting looks like' : '')
+                        + `: ${e && e.message || e}`
+                });
             }
             return new Promise(resolve => setTimeout(resolve, CAN_CONNECT_RETRY_DELAY_MS))
                 .then(() => canConnectToDaemon(relayLog, attempt + 1));
@@ -747,59 +1329,117 @@ function startDebugger(args, relayLog, sessionId, attempt) {
             // isConnecting=true in startDebugger for why it stays true
             // across every retry in this session, only going false at the
             // two true terminal points (success, or actually giving up).
-            const safetyTimeout = setTimeout(() => {
-                if (sessionId !== _activeSessionId) return;
-                if (typeof relayLog === 'function') {
-                    relayLog({ ts: new Date().toISOString(), level: 'ERROR', context: 'Injector', message: 'Safety-net timeout: no debug shell response or CDP connection within 20s' });
+            const appId = `${packageId}.TizenTubeStandalone`;
+            const launch = () => {
+                if (sessionId !== _activeSessionId) {
+                    try { client._stream.end(); } catch (e) { }
+                    return;
                 }
-                retryOrGiveUp(sessionId, attempt, args, relayLog, 'safety-net 20s timeout');
-            }, 20000);
+                let shellAnswered = false;
+                const safetyTimeout = setTimeout(() => {
+                    if (sessionId !== _activeSessionId) return;
+                    if (!shellAnswered) _debugShellSilent = true;
+                    if (typeof relayLog === 'function') {
+                        relayLog({ ts: new Date().toISOString(), level: 'ERROR', context: 'Injector', message: `Safety-net timeout: ${shellAnswered ? 'no CDP connection' : 'no answer to shell:0 debug'} within 20s` });
+                    }
+                    retryOrGiveUp(sessionId, attempt, args, relayLog, 'safety-net 20s timeout');
+                }, 20000);
 
-            // Always end this ADB stream, whether or not the debug line
-            // ever appears — previously only happened inside the
-            // dataString.includes('debug') branch, leaving the stream open
-            // indefinitely on any attempt where that never matched. An ADB
-            // host connection never released is exactly the kind of leak
-            // that could starve later debug-session attempts, from this
-            // app or (if it's a shared, per-device resource) any other.
-            let streamEnded = false;
-            const endStreamOnce = () => {
-                if (streamEnded) return;
-                streamEnded = true;
-                try { client._stream.end(); } catch (e) { }
-            };
-            const streamEndFallback = setTimeout(endStreamOnce, 5000);
+                // Always end this ADB stream, whether or not the debug line
+                // ever appears — previously only happened inside the
+                // dataString.includes('debug') branch, leaving the stream open
+                // indefinitely on any attempt where that never matched. An ADB
+                // host connection never released is exactly the kind of leak
+                // that could starve later debug-session attempts, from this
+                // app or (if it's a shared, per-device resource) any other.
+                let streamEnded = false;
+                const endStreamOnce = () => {
+                    if (streamEnded) return;
+                    streamEnded = true;
+                    try { client._stream.end(); } catch (e) { }
+                };
+                const streamEndFallback = setTimeout(endStreamOnce, 5000);
 
-            noteProgress();
-            const shellCmd = client.createStream(`shell:0 debug ${packageId}.TizenTubeStandalone${isTizen3 ? ' 0' : ''}`);
-
-
-            shellCmd.on('error', (err) => {
-                if (typeof relayLog === 'function') {
-                    relayLog({ ts: new Date().toISOString(), level: 'ERROR', context: 'Injector', message: `shell:0 debug stream error: ${err && err.stack || err}` });
-                }
-                clearTimeout(safetyTimeout);
-                endStreamOnce();
-                retryOrGiveUp(sessionId, attempt, args, relayLog, `shell stream error: ${err && err.message || err}`);
-            });
-            shellCmd.on('data', (data) => {
                 noteProgress();
-                const dataString = data.toString();
-                // Always log the raw response — previously only logged (and
-                // acted on) when it contained 'debug'; anything else (an
-                // error from the device's wascmd dispatcher, an empty/
-                // unexpected reply, a package-id mismatch after a reinstall)
-                // was silently dropped, with no way to ever see it.
-                if (typeof relayLog === 'function') {
-                    relayLog({ ts: new Date().toISOString(), level: 'INFO', context: 'Injector', message: `shell:0 debug raw response: ${JSON.stringify(dataString.slice(0, 500))}` });
-                }
-                if (dataString.includes('debug')) {
-                    const port = Number(dataString.substr(dataString.indexOf(':') + 1, 6).replace(' ', ''));
+                const shellCmd = client.createStream(`shell:0 debug ${appId}${isTizen3 ? ' 0' : ''}`);
+
+
+                shellCmd.on('error', (err) => {
+                    if (typeof relayLog === 'function') {
+                        relayLog({ ts: new Date().toISOString(), level: 'ERROR', context: 'Injector', message: `shell:0 debug stream error: ${err && err.stack || err}` });
+                    }
                     clearTimeout(safetyTimeout);
-                    connectToDebugger(res.ip, port, args, relayLog, sessionId, attempt);
-                    clearTimeout(streamEndFallback);
-                    setTimeout(endStreamOnce, 1000);
+                    endStreamOnce();
+                    retryOrGiveUp(sessionId, attempt, args, relayLog, `shell stream error: ${err && err.message || err}`);
+                });
+                shellCmd.on('data', (data) => {
+                    noteProgress();
+                    shellAnswered = true;
+                    _debugShellSilent = false;
+                    const dataString = data.toString();
+                    // Always log the raw response — previously only logged (and
+                    // acted on) when it contained 'debug'; anything else (an
+                    // error from the device's wascmd dispatcher, an empty/
+                    // unexpected reply, a package-id mismatch after a reinstall)
+                    // was silently dropped, with no way to ever see it.
+                    if (typeof relayLog === 'function') {
+                        relayLog({ ts: new Date().toISOString(), level: 'INFO', context: 'Injector', message: `shell:0 debug raw response: ${JSON.stringify(dataString.slice(0, 500))}` });
+                    }
+                    if (dataString.includes('debug')) {
+                        const port = Number(dataString.substr(dataString.indexOf(':') + 1, 6).replace(' ', ''));
+                        try { if (_portStore && port) _portStore.write({ host: res.ip, port: port }); } catch (e) { }
+                        clearTimeout(safetyTimeout);
+                        connectToDebugger(res.ip, port, args, relayLog, sessionId, attempt);
+                        clearTimeout(streamEndFallback);
+                        setTimeout(endStreamOnce, 1000);
+                    }
+                });
+            };
+
+            if (!_debugShellSilent) {
+                launch();
+                return;
+            }
+            // The last attempt got no answer at all: stop the app first, then
+            // launch it (see _debugShellSilent at the top of this file).
+            if (typeof relayLog === 'function') {
+                relayLog({ ts: new Date().toISOString(), level: 'WARN', context: 'Injector', message: `Last shell:0 debug got no answer; requesting shell:0 kill ${appId} before launching again` });
+            }
+            let launched = false;
+            const launchOnce = () => {
+                if (launched) return;
+                launched = true;
+                clearTimeout(killWait);
+                launch();
+            };
+            const killWait = setTimeout(() => {
+                if (typeof relayLog === 'function') {
+                    relayLog({ ts: new Date().toISOString(), level: 'WARN', context: 'Injector', message: `shell:0 kill: no answer within ${KILL_ANSWER_WAIT_MS}ms, launching anyway` });
                 }
+                launchOnce();
+            }, KILL_ANSWER_WAIT_MS);
+            let killCmd;
+            try {
+                killCmd = client.createStream(`shell:0 kill ${appId}`);
+            } catch (e) {
+                if (typeof relayLog === 'function') {
+                    relayLog({ ts: new Date().toISOString(), level: 'ERROR', context: 'Injector', message: `shell:0 kill could not be sent: ${e && e.message || e}` });
+                }
+                launchOnce();
+                return;
+            }
+            killCmd.on('error', (err) => {
+                if (typeof relayLog === 'function') {
+                    relayLog({ ts: new Date().toISOString(), level: 'ERROR', context: 'Injector', message: `shell:0 kill stream error: ${err && err.message || err}` });
+                }
+                launchOnce();
+            });
+            killCmd.on('data', (data) => {
+                if (typeof relayLog === 'function') {
+                    relayLog({ ts: new Date().toISOString(), level: 'INFO', context: 'Injector', message: `shell:0 kill raw response: ${JSON.stringify(data.toString().slice(0, 500))}` });
+                }
+                // Give the TV a moment to actually tear the app down.
+                setTimeout(launchOnce, 1000);
             });
         });
 
@@ -809,6 +1449,21 @@ function startDebugger(args, relayLog, sessionId, attempt) {
 
 module.exports = {
     setSyslogRelay,
+    setHomeBarHooks,
+    setRemoteAccessHooks,
+    setDnsStateHook,
+    evaluateInPage,
+    hasPageSession: function () { return !!_pageClient; },
+    // Without this on the list, index.js's typeof check quietly found nothing
+    // and the copy was never kept or read — a no-op that would have looked
+    // exactly like the cache not helping.
+    setUserScriptCache,
+    setDebugPortStore,
+    reattachSaved,
+    userScriptSource,
+    refreshKeptUserScript,
+    // The pinned URL if one has been resolved, for callers that cannot wait.
+    lastPinnedUserScriptUrl: function () { return _pinnedUrl; },
     startDebugger,
     canConnectToDaemon
 };

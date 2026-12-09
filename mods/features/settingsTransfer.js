@@ -1,6 +1,6 @@
 import { configRead, configWrite, configAll, configDefault, configKnownKeys, NON_TRANSFERABLE_KEYS } from '../config.js';
 import { builtSettingsTree } from '../ui/settings.js';
-import { appendFileOnlyLog } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 import { t } from 'i18next';
 
 /**
