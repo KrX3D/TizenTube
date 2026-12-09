@@ -5,3 +5,6 @@ dist/
 transpiled/
 .sign
 package-lock.json
+# per-PC output and state of the PC-side scripts
+scripts/dns-watch/*.log
+scripts/pc-installer/installer-config.json
