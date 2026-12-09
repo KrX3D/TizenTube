@@ -688,7 +688,7 @@
             "title": "Export to Another TV",
             "subtitle": "Sharing {{count}} settings — open Import on the other TV now",
             "stop": "Stop sharing",
-            "stopSubtitle": "Sharing also stops when you leave this screen",
+            "stopSubtitle": "Otherwise sharing stops on its own after 10 minutes",
             "stopped": "Sharing stopped."
         },
         "import": {

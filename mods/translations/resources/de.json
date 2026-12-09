@@ -688,7 +688,7 @@
             "title": "An anderen TV senden",
             "subtitle": "{{count}} Einstellungen werden freigegeben — jetzt am anderen TV Importieren öffnen",
             "stop": "Freigabe beenden",
-            "stopSubtitle": "Die Freigabe endet auch, wenn du diesen Bildschirm verlässt",
+            "stopSubtitle": "Sonst endet die Freigabe nach 10 Minuten von selbst",
             "stopped": "Freigabe beendet."
         },
         "import": {
