@@ -52,4 +52,5 @@ import "./features/longPressProbe.js";
 import "./ui/sidebarModification.js";
 import "./features/internalsCheck.js";
 import "./features/remoteAccess.js";
+import "./features/dnsNotice.js";
 import "./features/recentSearches.js";

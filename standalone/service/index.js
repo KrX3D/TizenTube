@@ -1153,6 +1153,9 @@ try {
                 viewer: function () { return !!(_remote && _remote.viewerActive()); }
             });
         }
+        if (typeof injector.setDnsStateHook === 'function') {
+            injector.setDnsStateHook(function () { return dnsStateForPage(); });
+        }
         // Home bar row and tile launches (see the home bar section below).
         if (typeof injector.setHomeBarHooks === 'function') {
             injector.setHomeBarHooks({
@@ -1536,6 +1539,12 @@ app.get('/tizentube/remoteAccess', (req, res) => {
     res.json(_remote.info());
 });
 
+// Proxy path's view of the DNS watch below; the CDP path gets it from the
+// injector poll as window.__ttDnsState.
+app.get('/tizentube/dnsState', (req, res) => {
+    res.json(dnsStateForPage());
+});
+
 app.post('/tizentube/remoteAccess', express.json(), (req, res) => {
     if (!_remote) return res.status(503).json({ error: 'remote access not available' });
     res.json(_remote.applyState(req.body || {}));
@@ -1777,8 +1786,9 @@ server.on('error', (err) => {
 // from inside a player rotating segment hosts.
 //
 // This process is alive for all of it and has a resolver, so it can simply
-// ask. Nothing is shown anywhere: a line is logged when the answer CHANGES,
-// which is one line when DNS goes and one when it returns. Deliberately not
+// ask. A line is logged when the answer CHANGES, which is one line when DNS
+// goes and one when it returns; the page shows a toast only while a video is
+// stuck on it (mods/features/dnsNotice.js). Deliberately not
 // folded into the health line below — that one is silent while no requests
 // are arriving, which is exactly the state a DNS failure produces.
 const DNS_WATCH_MS = 60000;
@@ -1791,44 +1801,97 @@ const DNS_WATCH_NAME = 'www.youtube.com';
 // every minute started another lookup that would also never return. The
 // watcher was silent in exactly the case it exists for.
 const DNS_WATCH_TIMEOUT_MS = 10000;
+// While DNS is failing the check runs this often, so the page hears about the
+// recovery within seconds rather than a minute.
+const DNS_WATCH_FAILING_MS = 15000;
+// Per server, when the servers are asked directly after a failed check.
+const DNS_PROBE_TIMEOUT_MS = 3000;
 let _dnsOk = null;
+let _dnsCause = null;
+// What the page reads (mods/features/dnsNotice.js): the injector poll sets it
+// as window.__ttDnsState, the proxy path GETs /tizentube/dnsState.
+let _dnsState = { ok: true };
+
+function dnsStateForPage() {
+    return _dnsState;
+}
+
+function describeProbe(results) {
+    if (!results.length) return 'the servers could not be asked directly on this engine';
+    return results.map(r => r.ok ? `${r.server} answered in ${r.ms}ms` : `${r.server} ${r.error}`).join(', ');
+}
 
 function watchDns() {
-    let lookup;
+    let dns;
     try {
-        lookup = require('dns').lookup;
+        dns = require('dns');
     } catch (e) {
         return;
     }
+    // getaddrinfo itself, which is what Cobalt's player uses. Through the
+    // patched lookup (dnsFallback.js) a stuck resolver would look healthy,
+    // since the servers are asked directly after 400ms.
+    const lookup = dns.lookup.__ttSystemLookup || dns.lookup;
+    let probeServers = null;
+    try { probeServers = require('./dnsFallback.js').probeServers; } catch (e) { }
 
-    const report = (err, address, took, hung) => {
+    const report = (err, address, took, hung, probe) => {
         const ok = !err && !!address;
-        if (ok === _dnsOk) return;
+        // 'tv': the TV's resolver fails while a server answers it directly.
+        // 'servers': no server answered either. 'unknown': could not ask.
+        let cause = null;
+        if (!ok) {
+            if (!probe || !probe.length) cause = 'unknown';
+            else cause = probe.some(r => r.ok) ? 'tv' : 'servers';
+        }
+        if (ok) _dnsState = { ok: true };
+        else _dnsState = {
+            ok: false,
+            cause: cause,
+            hung: !!hung,
+            since: _dnsOk === false && _dnsState.since ? _dnsState.since : Date.now(),
+            servers: (probe || []).map(r => r.server)
+        };
+
+        if (ok === _dnsOk && cause === _dnsCause) return;
         // A first check that works is the baseline, not news: saying
         // "resolves again" before it has ever failed reads as though
         // something had just recovered.
         const firstAndWell = _dnsOk === null && ok;
         _dnsOk = ok;
+        _dnsCause = cause;
         if (firstAndWell) return;
 
         if (ok) {
             logServiceEvent('INFO', `dns resolves again: ${DNS_WATCH_NAME} -> ${address} in ${took}ms`);
-        } else if (hung) {
-            // Told apart from a refusal on purpose. A resolver that answers
-            // "no" and one that never answers look the same from the player —
-            // the buffer drains either way — but they are fixed differently,
-            // and only one of them is #702.
-            logServiceEvent('ERROR', `dns did not answer at all for ${DNS_WATCH_NAME} within ${took}ms. `
-                + 'getaddrinfo is hanging rather than failing, which is reisxd/TizenTube#702: on some TVs the '
-                + 'system resolver never returns, not even for localhost. dnsFallback.js resolves around this, '
-                + 'so playback can still work while this line appears. A static DNS server on the TV or in the '
-                + 'router is the lasting fix.');
-        } else {
-            logServiceEvent('ERROR', `dns cannot resolve ${DNS_WATCH_NAME} (${err && err.code || 'no address'}) after ${took}ms. `
-                + 'A player rotating segment hosts starves on this: the buffer drains while the page keeps running, '
-                + 'then every page fails and a restart lands on ERR_NAME_NOT_RESOLVED. A static DNS server on the TV '
-                + 'or in the router is what stops it recurring.');
+            return;
         }
+        // Told apart from a refusal on purpose. A resolver that answers "no"
+        // and one that never answers look the same from the player — the
+        // buffer drains either way — but they are fixed differently.
+        const what = err && err.code === 'TT_PENDING'
+            ? `the TV's resolver (getaddrinfo) still has not answered earlier lookups for ${DNS_WATCH_NAME}`
+            : hung
+            ? `the TV's resolver (getaddrinfo) did not answer at all for ${DNS_WATCH_NAME} within ${took}ms`
+            : `the TV's resolver cannot resolve ${DNS_WATCH_NAME} (${err && err.code || 'no address'}) after ${took}ms`;
+        const asked = `Asked directly: ${describeProbe(probe || [])}.`;
+        let meaning;
+        if (cause === 'tv') {
+            meaning = 'So the DNS servers are fine and the resolver on the TV is stuck (reisxd/TizenTube#702). '
+                + 'The player resolves through it, so videos stall; TizenTube\'s own requests still resolve through the servers directly.';
+        } else if (cause === 'servers') {
+            meaning = 'No DNS server answered the TV either, so the network to them or the servers are the problem '
+                + '(a server that drops the TV\'s queries, such as a rate limit, looks the same).';
+        } else {
+            meaning = 'Videos stall while this lasts.';
+        }
+        logServiceEvent('ERROR', `dns: ${what}. ${asked} ${meaning}`);
+    };
+
+    let pendingLookups = 0;
+    const schedule = () => {
+        const timer = setTimeout(check, _dnsOk === false ? DNS_WATCH_FAILING_MS : DNS_WATCH_MS);
+        try { if (typeof timer.unref === 'function') timer.unref(); } catch (e) { }
     };
 
     const check = () => {
@@ -1840,28 +1903,47 @@ function watchDns() {
         const settle = (err, address, hung) => {
             if (answered) return;
             answered = true;
-            report(err, address, Date.now() - startedAt, hung);
+            const took = Date.now() - startedAt;
+            if ((!err && address) || !probeServers) {
+                report(err, address, took, hung, null);
+                schedule();
+                return;
+            }
+            probeServers(DNS_WATCH_NAME, DNS_PROBE_TIMEOUT_MS, (results) => {
+                report(err, address, took, hung, results);
+                schedule();
+            });
         };
+
+        // A hung getaddrinfo holds one of libuv's four pool threads until it
+        // returns, if ever. Starting another every check would fill the pool
+        // and stall file access too, so at most two are out at once; a third
+        // check counts as hung without asking.
+        if (pendingLookups >= 2) {
+            settle(Object.assign(new Error('earlier lookups still have no answer'), { code: 'TT_PENDING' }), null, true);
+            return;
+        }
 
         const giveUp = setTimeout(() => {
             settle(new Error(`no answer in ${DNS_WATCH_TIMEOUT_MS}ms`), null, true);
         }, DNS_WATCH_TIMEOUT_MS);
         try { if (typeof giveUp.unref === 'function') giveUp.unref(); } catch (e) { }
 
+        pendingLookups++;
         try {
-            lookup(DNS_WATCH_NAME, (err, address) => {
+            lookup.call(dns, DNS_WATCH_NAME, (err, address) => {
+                pendingLookups--;
                 clearTimeout(giveUp);
                 settle(err, address, false);
             });
         } catch (e) {
+            pendingLookups--;
             clearTimeout(giveUp);
             settle(e, null, false);
         }
     };
 
     check();
-    const timer = setInterval(check, DNS_WATCH_MS);
-    try { if (typeof timer.unref === 'function') timer.unref(); } catch (e) { }
 }
 
 watchDns();

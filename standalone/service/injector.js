@@ -81,6 +81,11 @@ let _pageClient = null;
 let _remoteHooks = null;
 function setRemoteAccessHooks(hooks) { _remoteHooks = hooks && typeof hooks === 'object' ? hooks : null; }
 
+// The service's DNS watch, handed to the page as window.__ttDnsState on each
+// poll for mods/features/dnsNotice.js. Set by index.js.
+let _dnsStateHook = null;
+function setDnsStateHook(fn) { _dnsStateHook = typeof fn === 'function' ? fn : null; }
+
 const EVAL_TIMEOUT_MS = 30000;
 
 /**
@@ -174,6 +179,11 @@ function pollLogQueue(client, relayLog) {
         try { return !!_remoteHooks.viewer(); } catch (e) { return false; }
     };
 
+    const dnsState = () => {
+        if (!_dnsStateHook) return '';
+        try { return ' window.__ttDnsState = ' + JSON.stringify(_dnsStateHook()) + ';'; } catch (e) { return ''; }
+    };
+
     let consecutiveFailures = 0;
     const interval = setInterval(() => {
         const viewer = remoteViewer();
@@ -183,7 +193,7 @@ function pollLogQueue(client, relayLog) {
             // because this poll already competes with YouTube's own rendering.
             // The home bar row rides along: set by homeBarPreview.js when it
             // changes, so it is null on almost every poll and costs nothing.
-            expression: '(function(){ window.__ttInjectorSeenAt = Date.now();' + (viewer === null ? '' : ' window.__ttRemoteViewer = ' + viewer + ';') + ' var q = window.__ttLogQueue || []; window.__ttLogQueue = []; var s = window.__ttSyslogQueue || []; window.__ttSyslogQueue = []; var h = window.__ttHomeBarPreview || null; window.__ttHomeBarPreview = null; var r = window.__ttRemoteAccess || null; window.__ttRemoteAccess = null; return JSON.stringify({ logs: q, syslog: s, homeBar: h, remote: r }); })()',
+            expression: '(function(){ window.__ttInjectorSeenAt = Date.now();' + (viewer === null ? '' : ' window.__ttRemoteViewer = ' + viewer + ';') + dnsState() + ' var q = window.__ttLogQueue || []; window.__ttLogQueue = []; var s = window.__ttSyslogQueue || []; window.__ttSyslogQueue = []; var h = window.__ttHomeBarPreview || null; window.__ttHomeBarPreview = null; var r = window.__ttRemoteAccess || null; window.__ttRemoteAccess = null; return JSON.stringify({ logs: q, syslog: s, homeBar: h, remote: r }); })()',
             returnByValue: true
         }).then(result => {
             consecutiveFailures = 0;
@@ -1343,6 +1353,7 @@ module.exports = {
     setSyslogRelay,
     setHomeBarHooks,
     setRemoteAccessHooks,
+    setDnsStateHook,
     evaluateInPage,
     hasPageSession: function () { return !!_pageClient; },
     // Without this on the list, index.js's typeof check quietly found nothing
