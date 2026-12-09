@@ -14,7 +14,7 @@ import './logServer.js';
 import { scheduleCollectAfterNativeSettles, getCachedFullPlaylist, consumeCachedFullPlaylist, noteInitialPlaylistContents, noteContinuationBatch, batchCollectActive, requestNextPlaylistPage } from './playlistBatchCollect.js';
 import { readBranding, writeBranding, brandingCacheSize } from './deArrowCache.js';
 import { appendFileOnlyLog } from '../utils/log.js';
-import { detectAndStorePage, detectPageFromResponse, detectCurrentPage } from '../utils/page.js';
+import { detectPageFromResponse, detectCurrentPage } from '../utils/page.js';
 import { getItemVideoId } from '../utils/tileItem.js';
 import {
   hideVideo,

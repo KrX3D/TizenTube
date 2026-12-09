@@ -5,12 +5,10 @@
 // ── Logging infrastructure comes first, before anything that might throw ───
 // On Tizen 5.5 nothing ever reached the PC receiver at all — which is
 // consistent with one of the require()s below throwing synchronously before
-// any logging existed to catch it. http is a Node core module (always safe),
-// so everything logging-related is set up before requiring anything else,
-// and each require below is wrapped individually so we can see exactly which
-// one fails, if any.
-const http = require('http');
-// Core module, same reasoning as http above: required before anything that
+// any logging existed to catch it. So everything logging-related is set up
+// before requiring anything else, and each require below is wrapped
+// individually so we can see exactly which one fails, if any.
+// dgram is a Node core module (always safe), required before anything that
 // might throw, so syslog is available even if a later require() fails.
 const dgram = require('dgram');
 
@@ -548,13 +546,13 @@ function persistSyslogTarget() {
     if (!_syslogTarget) return;
     // Numbers, not the string that arrived over the network.
     const contents = JSON.stringify({
-        syslog: _syslogTarget ? {
+        syslog: {
             octets: _syslogTarget.octets,
             port: _syslogTarget.port,
             facility: _syslogTarget.facility,
             hostname: _syslogTarget.hostname,
             appName: _syslogTarget.appName
-        } : undefined
+        }
     });
     // Already proven writable: just write. Not doing this is a bug waiting to
     // happen — the probe below returns the remembered path without writing, so

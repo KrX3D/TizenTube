@@ -10,7 +10,7 @@
 // shows a toast while a video makes no progress, plus one when DNS is back.
 
 import { showToast } from '../ui/ytUI.js';
-import { appendFileOnlyLog } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 import { isStandalonePage } from './remoteAccess.js';
 import { t } from 'i18next';
 
