@@ -48,7 +48,6 @@ import "./features/hideWatchedExemptions.js";
 import "./features/watchHistory.js";
 import "./features/logCategoriesReport.js";
 import "./features/playerRequestShape.js";
-import "./features/longPressProbe.js";
 import "./ui/sidebarModification.js";
 import "./features/internalsCheck.js";
 import "./features/remoteAccess.js";

@@ -386,8 +386,8 @@ function retryOrGiveUp(sessionId, attempt, args, relayLog, reason) {
 const USERSCRIPT_PKG = '@krx3d/tizentube2';
 const USERSCRIPT_UNPINNED = 'https://cdn.jsdelivr.net/npm/' + USERSCRIPT_PKG + '/dist/userScript.js';
 const VERSION_LOOKUP_TIMEOUT_MS = 5000;
-// Re-asked at most this often: once per app launch is the useful rate, and a
-// long-running service should not poll the registry.
+// Re-asked at most this often. Besides each launch, the service asks once per
+// KEPT_REFRESH_MS (index.js) to refresh the kept copy; nothing polls faster.
 const VERSION_CACHE_MS = 600000;
 
 let _pinnedUrl = null;
@@ -452,6 +452,66 @@ function userScriptSource() {
                 resolve(unpinned);
             });
     });
+}
+
+// Generous: nothing waits on this, and the 5.5 TV needs about 12 s for the
+// bundle at launch.
+const KEPT_REFRESH_TIMEOUT_MS = 120000;
+let _keptRefreshRunning = false;
+
+/**
+ * Brings the kept copy up to the version npm calls latest, outside any launch.
+ *
+ * A launch only waits KEPT_AFTER_MS for the CDN before injecting the kept
+ * copy, and on the 5.5 TV the CDN takes about 12 s, so a new release only
+ * ran from the launch after the one that downloaded it. Refreshing the copy
+ * while the service idles means the next launch already has it. Downloads
+ * only when the versions differ; resolves to true when the copy was replaced.
+ */
+function refreshKeptUserScript(relayLog) {
+    if (!_cache || _keptRefreshRunning) return Promise.resolve(false);
+    _keptRefreshRunning = true;
+    const log = (level, message) => {
+        if (typeof relayLog === 'function') {
+            relayLog({ ts: new Date().toISOString(), level: level, context: 'Injector', message: message });
+        }
+    };
+    let version = null;
+    return userScriptSource()
+        .then((src) => {
+            // Without a version there is nothing to compare, and the
+            // unversioned URL cannot say which release it served.
+            if (!src.pinned || !src.version) return false;
+            version = src.version;
+            const kept = _cache.read();
+            if (kept && kept.version === version) return false;
+            return fetch(src.url, { timeout: KEPT_REFRESH_TIMEOUT_MS })
+                .then((res) => {
+                    if (!res || !res.ok) {
+                        throw new Error('HTTP ' + (res ? res.status : 'no response') + ' at ' + src.url);
+                    }
+                    return res.text();
+                })
+                .then((text) => {
+                    if (!text || text.length < 10000) {
+                        throw new Error('only ' + (text ? text.length : 0) + ' bytes at ' + src.url);
+                    }
+                    if (!_cache.write(version, text)) return false;
+                    log('INFO', 'kept userscript refreshed in the background: '
+                        + (kept ? kept.version : 'none') + ' -> ' + version + ', used from the next launch');
+                    return true;
+                });
+        })
+        .catch((err) => {
+            // Retried on the next round; a launch still fetches on its own.
+            log('WARN', 'background refresh of the kept userscript'
+                + (version ? ' to ' + version : '') + ' failed: ' + (err && err.message || err));
+            return false;
+        })
+        .then((replaced) => {
+            _keptRefreshRunning = false;
+            return replaced;
+        });
 }
 
 const CONNECT_PROBE_MAX_ATTEMPTS = 20;
@@ -1363,6 +1423,7 @@ module.exports = {
     setDebugPortStore,
     reattachSaved,
     userScriptSource,
+    refreshKeptUserScript,
     // The pinned URL if one has been resolved, for callers that cannot wait.
     lastPinnedUserScriptUrl: function () { return _pinnedUrl; },
     startDebugger,

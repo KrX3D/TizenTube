@@ -11,6 +11,12 @@
  * a tile whose age can't be read takes the age of the tile before it, so it
  * stays next to its neighbours instead of jumping to one end. The sort is
  * stable, so videos with the same shown age keep YouTube's order.
+ *
+ * Sorting one response is not enough: the relevance row arrives with the first
+ * response, and a 3-day-old video from it would still sit above the 2-day-old
+ * videos that only arrive when scrolling down. readyCount() says how many of
+ * the sorted videos are safe to show now; consolidateShelves carries the rest
+ * into the next response, where they are sorted again with its videos.
  */
 
 const SECOND = 1;
@@ -48,7 +54,10 @@ export function tileAgeSeconds(item) {
   return null;
 }
 
-/** Newest first. Returns a new array and how many tiles had a readable age. */
+/**
+ * Newest first. Returns a new array, the age used for each of its tiles
+ * (inherited where unreadable) and how many tiles had a readable age.
+ */
 export function sortByAge(items) {
   let previous = 0;
   let known = 0;
@@ -58,5 +67,30 @@ export function sortByAge(items) {
     return { item, index, age: age !== null ? age : previous };
   });
   keyed.sort((a, b) => (a.age - b.age) || (a.index - b.index));
-  return { items: keyed.map(k => k.item), known };
+  return { items: keyed.map(k => k.item), ages: keyed.map(k => k.age), known };
+}
+
+/**
+ * The oldest readable age among the date-ordered feed tiles of one response,
+ * or null if none is readable. The feed comes newest first, so the next
+ * response only holds videos at least this old.
+ */
+export function feedFrontier(feedItems) {
+  let frontier = null;
+  for (const item of feedItems) {
+    const age = tileAgeSeconds(item);
+    if (age !== null && (frontier === null || age > frontier)) frontier = age;
+  }
+  return frontier;
+}
+
+/**
+ * How many of the sorted tiles (ages from sortByAge) are no older than the
+ * frontier. The rest could still have newer videos come after them.
+ */
+export function readyCount(ages, frontier) {
+  if (frontier === null) return ages.length;
+  let n = 0;
+  while (n < ages.length && ages[n] <= frontier) n++;
+  return n;
 }
