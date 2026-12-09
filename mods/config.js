@@ -139,7 +139,6 @@ const defaultConfig = {
   enableDebugLogging: false,
   debugConsolePosition: 'top-left',
   debugConsoleHeight: 1054,
-  logServerEnabled: false,
   // Remote access page on the LAN (standalone only, port 8098, PIN). Kept
   // across restarts: it costs the page nothing, and the service keeps its
   // own copy so the port is there before the page loads.
@@ -163,12 +162,6 @@ const defaultConfig = {
   syslogFacility: 16,
   syslogAppName: 'TizenTube',
   syslogHostname: '',
-  // Intentionally blank: this used to ship one developer's LAN address, so
-  // every install pointed its logs at a machine that is not the user's.
-  // Empty means "not set", which the settings menu already renders, and
-  // sendOne() treats as nothing to send.
-  logServerHost: '',
-  logServerPort: 3030,
   enableClock: false,
   isClock12HourFormat: false,
   clockShowSeconds: false,
@@ -271,12 +264,6 @@ if (!localConfig || typeof localConfig !== 'object') {
 // exactly as before — it just won't carry over to the next app start.
 localConfig.enableDebugConsole = false;
 localConfig.enableDebugLogging = false;
-// Same reasoning applies to logServerEnabled: now that it alone triggers
-// console.* interception work (see visualConsole.js addLog), leaving it on
-// from a previous session means every console call pays that cost right
-// during YouTube's own page bootstrap — the highest-load moment — without
-// the user having deliberately turned it on for this session.
-localConfig.logServerEnabled = false;
 
 export function configRead(key) {
   if (localConfig[key] === undefined) {

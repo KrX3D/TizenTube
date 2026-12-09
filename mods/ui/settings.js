@@ -1238,9 +1238,6 @@ export default function modernUI(update, parameters) {
                                     value: 'syslogEnabled'
                                 },
                                 {
-                                    // Its own address, deliberately separate from the log
-                                    // server's: a syslog daemon rarely lives on the same
-                                    // machine as the PC receiver script.
                                     name: t('settings.options.misc.options.syslog.host'),
                                     subtitle: () => configRead('syslogHost') || t('settings.options.misc.options.syslog.receiverNotSet'),
                                     icon: 'LOCATION_POINT',
@@ -1272,57 +1269,6 @@ export default function modernUI(update, parameters) {
                                     icon: 'SEND',
                                     customAction: {
                                         action: 'SYSLOG_TEST'
-                                    }
-                                }
-                            ]
-                        },
-                        {
-                            name: t('settings.options.misc.options.logServer.title'),
-                            icon: 'SEND',
-                            value: null,
-                            menuId: 'tt-log-server-settings',
-                            subtitle: t('settings.options.misc.options.logServer.receiverSubtitle', {
-                                host: configRead('logServerHost') || t('settings.options.misc.options.logServer.receiverNotSet'),
-                                port: configRead('logServerPort')
-                            }),
-                            options: [
-                                {
-                                    name: t('settings.options.misc.options.logServer.enable'),
-                                    icon: 'PHONELINK',
-                                    value: 'logServerEnabled'
-                                },
-                                {
-                                    name: t('settings.options.misc.options.logServer.host'),
-                                    subtitle: () => configRead('logServerHost') || t('settings.options.misc.options.logServer.receiverNotSet'),
-                                    icon: 'LOCATION_POINT',
-                                    customAction: {
-                                        action: 'NUMERIC_EDITOR_SHOW',
-                                        parameters: {
-                                            configKey: 'logServerHost',
-                                            kind: 'ipv4',
-                                            title: t('settings.options.misc.options.logServer.host')
-                                        }
-                                    }
-                                },
-                                {
-                                    name: t('settings.options.misc.options.logServer.port'),
-                                    subtitle: () => String(configRead('logServerPort') || ''),
-                                    icon: 'PHONELINK',
-                                    customAction: {
-                                        action: 'NUMERIC_EDITOR_SHOW',
-                                        parameters: {
-                                            configKey: 'logServerPort',
-                                            kind: 'port',
-                                            title: t('settings.options.misc.options.logServer.port')
-                                        }
-                                    }
-                                },
-                                {
-                                    name: t('settings.options.misc.options.logServer.test'),
-                                    subtitle: t('settings.options.misc.options.logServer.testSubtitle'),
-                                    icon: 'SEND',
-                                    customAction: {
-                                        action: 'LOG_SERVER_TEST_PING'
                                     }
                                 }
                             ]

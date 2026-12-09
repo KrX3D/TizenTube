@@ -18,55 +18,21 @@
 // ever listening on port 8099, and not even the very first line of
 // bundle.js's own logging ever fired.
 
-var http = require("http");
-
-// Blank rather than a baked-in LAN address; relayLog below skips sending
-// when no host has been configured.
-var DEFAULT_LOG_HOST = "";
-var DEFAULT_LOG_PORT = 3030;
-
 function relayLog(level, message) {
-    // bootstrap.js runs before bundle.js exists, so there is no way to know the
-    // receiver address here — the page has not been in touch yet. Rather than
-    // drop these lines (they are where load failures show up) they are parked
-    // on a global that index.js flushes once the page tells it where to send.
-    if (!DEFAULT_LOG_HOST) {
-        try {
-            if (!global.__ttPendingServiceLogs) global.__ttPendingServiceLogs = [];
-            if (global.__ttPendingServiceLogs.length < 50) {
-                global.__ttPendingServiceLogs.push({
-                    ts: new Date().toISOString(),
-                    level: level,
-                    context: "StandaloneBootstrap",
-                    message: message
-                });
-            }
-        } catch (e) { }
-        return;
-    }
+    // bundle.js is not loaded yet, so these lines are parked on a global that
+    // index.js hands to the remote access page's log buffer once it exists.
+    // Bounded, because a bundle that never loads must not grow this forever.
     try {
-        var ts = new Date().toISOString();
-        var body = JSON.stringify({
-            _formatted: "[" + ts + "] [" + level + "] [StandaloneBootstrap] " + message,
-            app: "TizenTube Standalone",
-            ts: ts,
-            level: level,
-            context: "StandaloneBootstrap",
-            message: message
-        });
-        var req = http.request({
-            hostname: DEFAULT_LOG_HOST,
-            port: DEFAULT_LOG_PORT,
-            path: "/tv-log",
-            method: "POST",
-            headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) }
-        }, function () {});
-        req.on("error", function () {});
-        req.write(body);
-        req.end();
-    } catch (e) {
-        // Nothing further we can do if even this fails.
-    }
+        if (!global.__ttPendingServiceLogs) global.__ttPendingServiceLogs = [];
+        if (global.__ttPendingServiceLogs.length < 50) {
+            global.__ttPendingServiceLogs.push({
+                ts: new Date().toISOString(),
+                level: level,
+                context: "StandaloneBootstrap",
+                message: message
+            });
+        }
+    } catch (e) { }
 }
 
 relayLog("INFO", "bootstrap.js starting, node " + process.version);

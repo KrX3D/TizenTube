@@ -135,21 +135,6 @@
                         },
                         "height": "Konsolenhöhe"
                     },
-                    "logServer": {
-                        "title": "Fernprotokoll-Server",
-                        "enable": "Protokollierung aktivieren",
-                        "receiverSubtitle": "Empfänger: {{host}}:{{port}}",
-                        "receiverNotSet": "nicht festgelegt",
-                        "test": "Server-Verbindung testen",
-                        "testSubtitle": "Sendet einen Testeintrag über TizenBrew, um die Verbindung zu prüfen",
-                        "testQueued": "Testeintrag eingereiht — TizenBrew-Log prüfen",
-                        "testDisabled": "Protokollierung zuerst aktivieren",
-                        "testFailed": "Log-Ping fehlgeschlagen",
-                        "disabled": "Protokollierung deaktiviert",
-                        "host": "IP des Empfänger-PCs",
-                        "port": "Port des Empfängers",
-                        "testSentButOff": "Test-Log gesendet, aber die Remote-Protokollierung ist noch aus."
-                    },
                     "remoteAccess": {
                         "title": "Fernzugriff",
                         "enable": "Fernzugriff aktivieren",

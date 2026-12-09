@@ -21,33 +21,12 @@ const DEFAULT_SYSLOG_PORT = 514;
 // line rather than doubling the log volume.
 let _syslogSendLogged = false;
 
-// Blank rather than a baked-in LAN address — see relayLog(), which now
-// returns early instead of posting logs at whoever happens to own that IP.
-const DEFAULT_LOG_HOST = '';
-const DEFAULT_LOG_PORT = 3030;
-
-// A plain "connection refused" (nothing listening on that port) fails fast.
-// A genuinely unreachable host (receiver script not running and nothing
-// there to send a fast RST — routing/firewall dependent) can instead hang
-// for a long OS-level TCP connect timeout before failing, and this fires on
-// every single log call with no memory of prior failures. Once any target
-// fails, stop attempting it for a cooldown period instead of every log
-// call — this service is long-running (persists across app launches until
-// a TV reboot), and the very first log call happens right at process start
-// ("Standalone service process starting..."), often before the user has
-// even started their PC's receiver script. Confirmed: that alone used to
-// blacklist the target permanently for the rest of the process's life —
-// starting the receiver moments later never recovered, since nothing ever
-// re-attempted or expired the block.
-const unavailableTargets = {};
-const UNAVAILABLE_COOLDOWN_MS = 15000;
-
 // Emits one already-formatted RFC 5424 frame as a UDP datagram.
 //
 // This is the half of syslog support the page cannot do itself: browser
 // contexts have no raw sockets, so mods/features/syslog.js builds the frame
 // and this sends it. Kept entirely separate from relayLog below so a dead
-// syslog target cannot affect the PC receiver path, or vice versa.
+// syslog target cannot affect the remote access log, or vice versa.
 //
 // A fresh socket per frame is deliberate. Log volume here is low, UDP is
 // connectionless so there is no handshake to amortise, and a long-lived
@@ -55,9 +34,8 @@ const UNAVAILABLE_COOLDOWN_MS = 15000;
 // alive across app launches until the TV reboots.
 //
 // `report` is optional and is how a problem reaches somewhere the user can see
-// it. logServiceEvent only reaches the PC receiver script, and not needing that
-// receiver is the entire point of syslog — so a refusal or a failed send was
-// being logged to an address nobody is listening on. The injector passes a
+// it. logServiceEvent otherwise only reaches the remote access page, which is
+// usually closed — so a refusal or a failed send would go unseen. The injector passes a
 // reporter that writes the message into the page's own console instead, where
 // the on-screen debug console shows it.
 // What the page's own frames are addressed to and formatted like, so this
@@ -65,7 +43,7 @@ const UNAVAILABLE_COOLDOWN_MS = 15000;
 //
 // Asked for: syslog carried the userscript's logs only, and the service's
 // startup lines — the ones that say what happened before the page existed —
-// went to the HTTP receiver alone. Those are exactly the lines worth having in
+// went to the PC log receiver alone (since removed). Those are exactly the lines worth having in
 // syslog, because they are the ones about starting up.
 //
 // Nothing new is configured for this. Every frame the page hands over already
@@ -117,7 +95,7 @@ function noteSyslogTarget(host, port, frame) {
     };
     const changed = !_syslogTarget || JSON.stringify(next) !== JSON.stringify(_syslogTarget);
     _syslogTarget = next;
-    if (changed) persistReceiver();
+    if (changed) persistSyslogTarget();
     // This frame came from the page, so it carries the name this process could
     // not work out for itself. Anything held back goes now, into the TV's own
     // file rather than one named after nothing.
@@ -155,7 +133,7 @@ function relaySyslog(frame, host, port, report) {
         if (typeof report === 'function') { try { report(message); } catch (e) { } }
     }
     if (!frame) return;
-    // Same validation the HTTP relay gained: this address arrives in a request
+    // Validated, not trusted: this address arrives in a request
     // body and becomes the destination of an outbound datagram, so it is
     // checked rather than trusted. Without it a POST could name any host and
     // this would dutifully send there.
@@ -319,35 +297,8 @@ function drainSyslogHeld() {
     });
 }
 
-// Relays one entry to the PC receiver TizenBrew's own remoteLogger.js targets
-// (same /tv-log path and JSON shape), so the existing PS1 receiver script
-// needs no changes.
-// The page knows the receiver address because the user set it in the settings
-// menu; it sends it with every /tizentube/log post. The service has no config
-// of its own, so it learns the address from those posts and reuses it for its
-// own logs — which is how service-side logging keeps working without a
-// hardcoded address baked into the build.
-let _learnedHost = '';
-// The four octets behind _learnedHost, kept so persistence writes numbers.
-let _learnedOctets = null;
-let _learnedPort = 0;
-
-// Bounded: a service that never hears from the page must not grow this without
-// limit. Oldest dropped first, since the newest lines are the useful ones.
-const MAX_HELD_LOGS = 200;
-const _heldLogs = [];
-
-function holdUntilHostKnown(entry) {
-    _heldLogs.push(entry);
-    if (_heldLogs.length > MAX_HELD_LOGS) _heldLogs.shift();
-}
-
-// Persisted so the address survives a service restart. Without this the
-// receiver is only known after the page has logged at least once, which means
-// every launch loses the early lines — exactly the ones that matter when the
-// app fails before the page ever loads. res/wgt is read-only, so this goes in
-// the app's data directory.
-// Strict validation on the way in and on the way out.
+// The syslog target arrives over HTTP and is persisted, so it is validated
+// strictly on the way in and on the way out.
 //
 // CodeQL flagged this path three times and was right each time: the address
 // arrives over HTTP, is written to disk, and is later read back and used as an
@@ -418,11 +369,12 @@ function isValidPort(port) {
     return Number.isInteger(n) && n >= 1 && n <= 65535;
 }
 
-// Persisted so the address survives a service restart. Without this the
-// receiver is only known after the page has logged at least once, which means
+// The syslog target is persisted so it survives a service restart. Without
+// this it is only known after the page has logged at least once, which means
 // every launch loses the early lines — exactly the ones that matter when the
 // app fails before the page ever loads. res/wgt is read-only, so this goes in
-// the app's data directory.
+// the app's data directory. The file name dates from when it also held the PC
+// log receiver's address (since removed); kept so stored syslog settings survive.
 //
 // There is deliberately no temp-directory fallback. os.tmpdir() is shared and
 // world-writable, and a predictable name there is exactly the insecure-temp-file
@@ -511,7 +463,7 @@ function chooseReceiverStore(contents) {
             _receiverStorePath = candidate;
             if (!_receiverStoreReported) {
                 _receiverStoreReported = true;
-                logServiceEvent('INFO', `log receiver address stored at ${candidate}`
+                logServiceEvent('INFO', `syslog target stored at ${candidate}`
                     + (failures.length ? ` (after ${failures.join('; ')})` : ''));
             }
             return _receiverStorePath;
@@ -523,8 +475,8 @@ function chooseReceiverStore(contents) {
         _receiverStoreReported = true;
         // Held like every other line until an address is known, so it arrives
         // with the next flush — which is exactly when it is wanted.
-        logServiceEvent('ERROR', 'the log receiver address cannot be stored anywhere, so '
-            + 'every start will hold its logs until the page reports it again. Tried: '
+        logServiceEvent('ERROR', 'the syslog target cannot be stored anywhere, so '
+            + 'every start will hold its syslog lines until the page reports it again. Tried: '
             + (failures.length ? failures.join('; ') : 'nowhere — the package id could not be read'));
     }
     return null;
@@ -537,7 +489,7 @@ function tizenAppId() {
     return (i !== -1 && parts[i + 1]) ? parts[i + 1] : '';
 }
 
-function loadPersistedReceiver() {
+function loadPersistedSyslogTarget() {
     const candidates = receiverStoreCandidates();
     for (let i = 0; i < candidates.length; i++) {
         // Deliberately not remembered as the place to write: being readable
@@ -545,21 +497,19 @@ function loadPersistedReceiver() {
         // readable and read-only on current firmware. The probe decides where
         // saves go, and it tries the writable locations first, so a stale file
         // in the old one is never preferred.
-        if (readPersistedReceiver(candidates[i])) return;
+        if (readPersistedSyslogTarget(candidates[i])) return;
     }
 }
 
 /** True when this file held a usable address. */
-function readPersistedReceiver(file) {
+function readPersistedSyslogTarget(file) {
     try {
         const raw = require('fs').readFileSync(file, 'utf8');
         const saved = JSON.parse(raw);
         if (!saved) return false;
         // Octets are stored as numbers, so nothing read back here is a string
-        // that then becomes a request target. A file written by an older build
-        // held a host string instead; it is parsed the same way rather than
-        // trusted, so upgrading keeps the address instead of silently losing it.
-        // The syslog half, which may be stored without the other.
+        // that then becomes a request target. Older files also hold the removed
+        // PC log receiver's address at the top level; it is ignored.
         const sys = saved.syslog;
         if (sys) {
             const sysOctets = Array.isArray(sys.octets) ? sys.octets : parseIpv4(sys.host);
@@ -577,7 +527,7 @@ function readPersistedReceiver(file) {
                     // an empty one; this path used the bare filter, so a store
                     // holding no name restored no name, every frame went out
                     // with - for HOSTNAME and APP-NAME, and the receiver filed
-                    // them under no name at all. Worse, persistReceiver then
+                    // them under no name at all. Worse, persistSyslogTarget then
                     // wrote that empty name back, so once in that state it
                     // stayed there across restarts.
                     hostname: namedOr(sys.hostname, 255),
@@ -585,16 +535,7 @@ function readPersistedReceiver(file) {
                 };
             }
         }
-
-        const octets = Array.isArray(saved.octets) ? saved.octets : parseIpv4(saved.host);
-        const host = ipv4FromOctets(octets);
-        // A file holding only a syslog target is still a file worth having
-        // read, so the search for a readable one stops here.
-        if (!host || !isValidPort(saved.port)) return !!_syslogTarget;
-        _learnedOctets = octets.slice();
-        _learnedHost = host;
-        _learnedPort = Number(saved.port);
-        return true;
+        return !!_syslogTarget;
     } catch (e) {
         // Absent, which every candidate but one is, or unreadable. Not worth
         // reporting on its own: what matters is whether any of them answered,
@@ -603,16 +544,10 @@ function readPersistedReceiver(file) {
     }
 }
 
-function persistReceiver() {
-    const haveReceiver = !!ipv4FromOctets(_learnedOctets) && isValidPort(_learnedPort);
-    // Either output is worth storing on its own: a TV with syslog configured
-    // and no log server would otherwise keep nothing, and its startup lines
-    // are the ones this is for.
-    if (!haveReceiver && !_syslogTarget) return;
+function persistSyslogTarget() {
+    if (!_syslogTarget) return;
     // Numbers, not the string that arrived over the network.
     const contents = JSON.stringify({
-        octets: haveReceiver ? _learnedOctets : undefined,
-        port: haveReceiver ? _learnedPort : undefined,
         syslog: _syslogTarget ? {
             octets: _syslogTarget.octets,
             port: _syslogTarget.port,
@@ -633,31 +568,7 @@ function persistReceiver() {
     chooseReceiverStore(contents);
 }
 
-function noteReceiver(host, port) {
-    // Rejected outright rather than coerced: an address that is not a plain
-    // IPv4 literal has no business becoming a request target, and silently
-    // falling back to a default would hide a misconfigured page.
-    const candidatePort = isValidPort(port) ? Number(port) : DEFAULT_LOG_PORT;
-    const octets = parseIpv4(host);
-    if (!octets || !isValidPort(candidatePort)) return;
-    // Rebuilt from the parsed numbers, so what is stored and later used as a
-    // request target is this code's string, not the caller's.
-    const canonical = ipv4FromOctets(octets);
-    if (!canonical) return;
-    if (canonical === _learnedHost && candidatePort === _learnedPort) return;
-    _learnedOctets = octets;
-    _learnedHost = canonical;
-    _learnedPort = candidatePort;
-    // Anything logged before the page got in touch — including bootstrap.js's
-    // lines, which run before this module even loads — is worth having: that is
-    // where load failures show up.
-    persistReceiver();
-    const pending = _heldLogs.splice(0, _heldLogs.length);
-    const bootstrapped = (global.__ttPendingServiceLogs || []).splice(0, (global.__ttPendingServiceLogs || []).length);
-    for (const held of bootstrapped.concat(pending)) relayLog(held, _learnedHost, _learnedPort);
-}
-
-loadPersistedReceiver();
+loadPersistedSyslogTarget();
 
 // Remote access page on the LAN (remoteAccess.js). Created here so its log
 // buffer has everything from this point on, plus what was logged before.
@@ -671,63 +582,17 @@ try {
         canEvaluate: function () { return !!(injector && typeof injector.hasPageSession === 'function' && injector.hasPageSession()); },
         log: function (level, message) { logServiceEvent(level, message); }
     });
-    (global.__ttPendingServiceLogs || []).concat(_heldLogs).forEach(function (held) { _remote.addLog(held); });
+    // bootstrap.js's lines, parked before this module loaded.
+    (global.__ttPendingServiceLogs || []).splice(0).forEach(function (held) { _remote.addLog(held); });
 } catch (err) {
     _remote = null;
     logServiceEvent('ERROR', `remote access not available: ${err && err.stack || err}`);
 }
 
-function relayLog(entry, host, port) {
-    // Every line this service relays, the page's included, is also kept for
-    // the remote page. Page lines sent only for that page stop here.
+// Every line this service logs, the page's included, ends up here. It is kept
+// for the remote access page only; syslog is sent separately.
+function relayLog(entry) {
     if (_remote) _remote.addLog(entry);
-    if (entry && entry.__ttRemoteOnly) return;
-    // Any caller that knows the address teaches it to the service. That covers
-    // the CDP path too: the page cannot reach localhost from an HTTPS context,
-    // so it queues entries tagged with the host and injector.js drains them
-    // through here — without this, only the proxy path ever taught us.
-    if (host) noteReceiver(host, port);
-    const targetHost = host || _learnedHost || DEFAULT_LOG_HOST;
-    const targetPort = Number(port) || _learnedPort || DEFAULT_LOG_PORT;
-    // Nowhere to send yet. The service's own logs (logServiceEvent, and
-    // everything the injector relays) pass no host, so before this they leaned
-    // entirely on DEFAULT_LOG_HOST — which shipped as one developer's LAN
-    // address. Rather than keep pointing every install at a stranger's machine,
-    // hold these until the page tells us where its receiver is, then flush.
-    if (!targetHost) { holdUntilHostKnown(entry); return; }
-    const targetKey = `${targetHost}:${targetPort}`;
-    const unavailableSince = unavailableTargets[targetKey];
-    if (unavailableSince && (Date.now() - unavailableSince) < UNAVAILABLE_COOLDOWN_MS) return;
-
-    try {
-        const body = JSON.stringify({
-            _formatted: entry._formatted || `[${entry.ts}] [${entry.level || 'INFO'}] [${entry.context || 'TizenTube'}] ${entry.message || ''}`,
-            app: 'TizenTube Standalone',
-            ts: entry.ts,
-            level: entry.level,
-            context: entry.context,
-            message: entry.message,
-        });
-        const req = http.request({
-            // targetHost is built by ipv4FromOctets, which assembles it from a
-            // table of constants rather than from the stored value — see the note
-            // there. This is the sink CodeQL reports (js/file-access-to-http), so
-            // the guarantee is worth restating where the request is actually made.
-            hostname: targetHost,
-            port: targetPort,
-            path: '/tv-log',
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) }
-        }, () => { delete unavailableTargets[targetKey]; });
-        req.setTimeout(3000, () => {
-            // destroy() alone doesn't emit 'error', so mark unavailable here too
-            unavailableTargets[targetKey] = Date.now();
-            req.destroy();
-        });
-        req.on('error', () => { unavailableTargets[targetKey] = Date.now(); });
-        req.write(body);
-        req.end();
-    } catch (e) { }
 }
 
 // ── The userscript, kept on the TV ───────────────────────────────────────────
@@ -1109,9 +974,10 @@ function sendServiceSyslog(level, message, context) {
 }
 
 /**
- * The logger handed to injector.js, which reaches syslog as well as HTTP.
+ * The logger handed to injector.js, which reaches syslog as well as the remote
+ * access page.
  *
- * The injector had relayLog, which speaks only to the PC receiver script. So
+ * The injector had relayLog, which then spoke only to the PC receiver script. So
  * every line about getting the userscript into the page — the retries, the
  * giving up, the version lookup, the stand-downs — went exclusively to an
  * address most installs have nobody listening on. A capture from 20 October
@@ -1121,15 +987,14 @@ function sendServiceSyslog(level, message, context) {
  * explanation was not, for the one subsystem that decides whether the mod
  * loads at all.
  *
- * Page entries the injector drains over CDP come through here too — they carry
- * the host they are addressed to, and the page has already sent its own syslog
- * for them. Only the injector's own voice is forwarded, so nothing is sent
- * twice.
+ * Page entries the injector drains over CDP come through here too, and the page
+ * has already sent its own syslog for them. Only the injector's own voice is
+ * forwarded, so nothing is sent twice.
  */
-function relayInjectorLog(entry, host, port) {
-    relayLog(entry, host, port);
+function relayInjectorLog(entry) {
+    relayLog(entry);
     try {
-        if (entry && entry.context === 'Injector' && !host) {
+        if (entry && entry.context === 'Injector') {
             sendServiceSyslog(entry.level || 'INFO', entry.message || '', 'Injector');
         }
     } catch (e) { }
@@ -1646,29 +1511,12 @@ app.get('/tizentube/debugger', (req, res) => {
     }, 50);
 });
 
-// host/port come from the request body when the page has them configured;
-// falls back to DEFAULT_LOG_HOST/PORT otherwise (see relayLog above).
-// index.html announces where the receiver is. The service keeps no config of
-// its own, and its own logging passes no host, so without this it has nowhere
-// to send anything once the hardcoded default was removed.
-// index.html has no configuration of its own and cannot read the page's
-// settings (different origin), so it asks the service instead of carrying a
-// hardcoded address.
-app.get('/tizentube/receiver', (req, res) => {
-    res.json({ host: _learnedHost || '', port: _learnedPort || DEFAULT_LOG_PORT });
-});
-
-app.post('/tizentube/receiver', express.json(), (req, res) => {
-    const { host, port } = req.body || {};
-    noteReceiver(host, port);
-    res.status(204).end();
-});
-
+// Log lines from the page (proxy path) and index.html, for the remote access
+// page. The CDP path drains them through the injector's poll instead.
 app.post('/tizentube/log', express.json(), (req, res) => {
-    const { host, port, entry } = req.body || {};
-    if (!entry) return res.status(400).end();
-    noteReceiver(host, port);
-    relayLog(entry, host, port);
+    const { entry } = req.body || {};
+    if (!entry || typeof entry !== 'object') return res.status(400).end();
+    relayLog(entry);
     res.status(204).end();
 });
 

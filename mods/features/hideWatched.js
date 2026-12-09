@@ -8,20 +8,14 @@ import { sortByAge } from './subscriptionAgeSort.js';
 // ── Logging ───────────────────────────────────────────────────────────────────
 
 export function appendFileOnlyLog(label, payload) {
-  // Previously gated on enableDebugLogging alone, so entries never got
-  // created (and thus never relayed) unless that was also turned on —
-  // confirmed by user report: logServerEnabled alone wasn't enough to get
-  // these onto the PC log receiver, needing enableDebugLogging too, even
-  // though these never show in the on-screen visual console either way.
-  // logServerEnabled alone is now sufficient for the PC relay path.
   // Categories only ever come into play while something is actually consuming
   // logs. The sinks are the visual console (which reads __ttFileOnlyLogs for
-  // its downloadable file), background logging, the log server, and syslog —
+  // its downloadable file), background logging, syslog and the remote access
+  // page —
   // with none of them on, nothing is recorded at all and the category list is
   // irrelevant.
   const anySinkEnabled = configRead('enableDebugConsole')
     || configRead('enableDebugLogging')
-    || configRead('logServerEnabled')
     || configRead('syslogEnabled')
     // The remote access page (standalone, port 8098) open in a browser.
     || window.__ttRemoteViewer === true;
@@ -35,7 +29,7 @@ export function appendFileOnlyLog(label, payload) {
   try { msg = JSON.stringify(applyVerbosity(payload, label)); } catch { msg = String(payload); }
   // syslog taps the same choke point rather than logServer.js's array hook, so
   // the two outputs stay fully independent — either can be on without the
-  // other, and a dead syslog target cannot stop the log server relaying. Sent
+  // other, and a dead syslog target cannot stop the remote access relay. Sent
   // after the verbosity pass so both outputs carry the same text.
   try { sendSyslog({ ts: new Date().toISOString(), level: 'INFO', context: 'TizenTube', label, message: `${label} ${msg}` }); } catch (_) { }
   // No longer truncated here — logServer.js's sendRemotePayload now splits

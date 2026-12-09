@@ -136,21 +136,11 @@ function execute_once_dom_loaded() {
     true
   );
 
-  // window.__ttStandalone is set by injector.js on the CDP-injection path,
-  // where this page is real youtube.com, not localhost — see logServer.js
-  // for the same detection.
-  const isStandalone = window.location.hostname === 'localhost' || window.__ttStandalone === true;
-
   try {
     uiContainer.innerHTML = `
 <h1>TizenTube Theme Configuration</h1>
 <label for="__barColor">Navigation Bar Color: <input type="text" id="__barColor"/></label>
 <label for="__routeColor">Main Content Color: <input type="text" id="__routeColor"/></label>
-${isStandalone ? `
-<h1>Remote Log Server (Standalone)</h1>
-<label for="__logServerHost">Receiver PC IP: <input type="text" id="__logServerHost"/></label>
-<label for="__logServerPort">Receiver Port: <input type="text" id="__logServerPort"/></label>
-` : ''}
 <div><small>Sponsor segments skipping - https://sponsor.ajay.app</small></div>
 `;
     document.querySelector('body').appendChild(uiContainer);
@@ -167,24 +157,6 @@ ${isStandalone ? `
       updateStyle();
     });
 
-    if (isStandalone) {
-      uiContainer.querySelector('#__logServerHost').value = configRead('logServerHost');
-      uiContainer.querySelector('#__logServerHost').addEventListener('change', (evt) => {
-        configWrite('logServerHost', evt.target.value.trim());
-      });
-
-      uiContainer.querySelector('#__logServerPort').value = configRead('logServerPort');
-      uiContainer.querySelector('#__logServerPort').addEventListener('change', (evt) => {
-        // Number(x) || 3030 previously treated 0 the same as genuinely
-        // invalid input (empty string, non-numeric) — both are falsy, so
-        // clearing the field or typing "0" silently snapped back to 3030
-        // with no indication the entered value was rejected.
-        const parsed = Number(evt.target.value);
-        const port = Number.isFinite(parsed) && parsed > 0 ? parsed : 3030;
-        evt.target.value = port;
-        configWrite('logServerPort', port);
-      });
-    }
   } catch (e) { }
 
   var eventHandler = (evt) => {
