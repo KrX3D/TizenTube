@@ -3,7 +3,7 @@ import { lockupVideoId, lockupWatchPercent } from './lockupViewModel.js';
 import { sendSyslog } from './syslog.js';
 import { noteProgressChanged } from './watchProgressStore.js';
 import { isCategoryEnabled, applyVerbosity } from './logCategories.js';
-import { sortByAge } from './subscriptionAgeSort.js';
+import { sortByAge, feedFrontier, readyCount } from './subscriptionAgeSort.js';
 
 // ── Logging ───────────────────────────────────────────────────────────────────
 
@@ -577,12 +577,37 @@ export function consolidateShelves(contents, path = 'unknown', pageName = null, 
     let dedupedItems = [...carried, ...dedupedFresh];
     if (!dedupedItems.length) return;
 
+    // Needed below for the row width and the template; declared here so the
+    // age sort can tell the date-ordered feed rows from the aggregated row.
+    const widthCap = NORMAL_ROW_MAX[pageName] || Infinity;
+    const normalWidth = (s) => {
+      const hlr = s.shelfRenderer.content.horizontalListRenderer;
+      return (hlr?._originalRowSize || hlr?.items?.length || 0) <= widthCap;
+    };
+
     // The aggregated row comes first and is sorted by relevance; pooling it
     // as-is mixed old videos into the top rows. See subscriptionAgeSort.js.
+    //
+    // readyLimit: how many of the sorted videos may be shown now. Videos older
+    // than the oldest one in this response's feed rows wait in the carryover,
+    // because the next response can still bring newer ones.
+    let readyLimit = dedupedItems.length;
     if (pageName === 'subscriptions') {
       const sorted = sortByAge(dedupedItems);
       const moved = sorted.items.filter((item, i) => item !== dedupedItems[i]).length;
-      appendFileOnlyLog('consolidate.sortByAge', { path, items: dedupedItems.length, known: sorted.known, moved });
+      let frontier = null;
+      if (hasContinuation) {
+        const fresh = new Set(dedupedFresh);
+        const feedItems = shelves.filter(normalWidth)
+          .flatMap(s => s.shelfRenderer.content.horizontalListRenderer.items || [])
+          .filter(item => fresh.has(item));
+        frontier = feedFrontier(feedItems);
+        readyLimit = readyCount(sorted.ages, frontier);
+      }
+      appendFileOnlyLog('consolidate.sortByAge', {
+        path, items: dedupedItems.length, known: sorted.known, moved,
+        frontier, held: dedupedItems.length - readyLimit,
+      });
       dedupedItems = sorted.items;
     }
 
@@ -602,7 +627,6 @@ export function consolidateShelves(contents, path = 'unknown', pageName = null, 
     // So rows wider than a normal row are left out of the measurement. They
     // still contribute their VIDEOS — every item was pooled above and is
     // packed into the new rows below — they just no longer dictate the width.
-    const widthCap = NORMAL_ROW_MAX[pageName] || Infinity;
     const widths = [
       ...shelves.map(s => s.shelfRenderer.content.horizontalListRenderer._originalRowSize || 0),
       ...shelves.map(s => s.shelfRenderer.content.horizontalListRenderer.items?.length || 0),
@@ -633,17 +657,20 @@ export function consolidateShelves(contents, path = 'unknown', pageName = null, 
       const firstItem = hlr?.items?.[0];
       return !firstItem?.tileRenderer?.onSelectCommand?.reelWatchEndpoint && !firstItem?.reelItemRenderer;
     };
-    const normalWidth = (s) => {
-      const hlr = s.shelfRenderer.content.horizontalListRenderer;
-      return (hlr?._originalRowSize || hlr?.items?.length || 0) <= widthCap;
-    };
     const template = shelves.find(s => usable(s) && normalWidth(s))
       || shelves.find(usable)
       || shelves[0];
 
     const newShelves = [];
 
-    for (let i = 0; i + perRow <= dedupedItems.length; i += perRow) {
+    // Full rows only, and only from the videos that are ready. At least one
+    // row is always built when there are enough videos, so a response is
+    // never left without rows just because its feed part was short.
+    let rowEnd = Math.floor(dedupedItems.length / perRow) * perRow;
+    if (readyLimit < dedupedItems.length) {
+      rowEnd = Math.min(rowEnd, Math.max(Math.floor(readyLimit / perRow) * perRow, perRow));
+    }
+    for (let i = 0; i + perRow <= rowEnd; i += perRow) {
       const rowItems = dedupedItems.slice(i, i + perRow);
       const hlr = {
         ...template.shelfRenderer.content.horizontalListRenderer,
@@ -658,12 +685,13 @@ export function consolidateShelves(contents, path = 'unknown', pageName = null, 
       newShelves.push({ shelfRenderer: { ...template.shelfRenderer, content: { horizontalListRenderer: hlr } } });
     }
 
-    // Partial remainder handling:
+    // Partial remainder handling (plus, on Subscriptions, the videos held back
+    // by the age sort):
     // hasContinuation=true  → store as carryover; next batch prepends them before packing rows.
-    // hasContinuation=false → last batch; render partial row as-is.
-    const remainder = dedupedItems.length % perRow;
+    // hasContinuation=false → last batch; render partial row as-is (nothing is held then).
+    const remainder = dedupedItems.length - rowEnd;
     if (remainder > 0) {
-      const lastBatch = dedupedItems.slice(dedupedItems.length - remainder);
+      const lastBatch = dedupedItems.slice(rowEnd);
       if (hasContinuation && pageName) {
         _carryover.set(pageName, { items: lastBatch, sourcePath: path });
         appendFileOnlyLog('consolidate.carryover.store', { path, pageName, stored: lastBatch.length, perRow });
