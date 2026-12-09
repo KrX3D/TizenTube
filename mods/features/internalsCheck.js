@@ -179,6 +179,9 @@ function checkPlayer() {
 }
 
 function report(phase, missing, extra) {
+    // Kept on window for scripts/tv-smoke-check, which reads it over the
+    // remote access eval; the log line needs a sink to be on.
+    try { (window.__ttInternals || (window.__ttInternals = {}))[phase] = missing.slice(); } catch (_) { }
     appendFileOnlyLog('internals.' + phase, Object.assign({ missing }, extra));
     if (!missing.length) return;
     console.warn('[TizenTube] Not found in this YouTube build (' + phase + '):', missing.join(', '));
@@ -243,7 +246,10 @@ function startPlayerCheck() {
 }
 
 function start() {
-    if (!configRead('enableInternalsCheck')) return;
+    if (!configRead('enableInternalsCheck')) {
+        window.__ttInternals = { disabled: true };
+        return;
+    }
     try {
         startBootCheck();
         startPlayerCheck();

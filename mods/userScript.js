@@ -1,4 +1,7 @@
 import initStandalonePatches from "./features/standaloneUserscript.js";
+import { moduleVersion } from "./version.js";
+// Read by scripts/tv-smoke-check over the remote access eval.
+window.__ttVersion = moduleVersion;
 if (window.location.hostname === 'localhost') {
     initStandalonePatches();
 }
