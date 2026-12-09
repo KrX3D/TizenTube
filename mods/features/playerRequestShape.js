@@ -1,4 +1,4 @@
-import { appendFileOnlyLog } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 
 /**
  * playerRequestShape.js — what the app sends to /player, and what we send.

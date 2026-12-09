@@ -1,7 +1,7 @@
 import { getGuide } from '../utils/innerTubeCalls.js';
 import { configRead, configWrite } from '../config.js';
 import { buttonItem, overlayPanelItemListRenderer, showModal, showToast } from './ytUI.js';
-import { appendFileOnlyLog } from '../features/hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 import { t } from 'i18next';
 import { guideEntryKey, guideEntryHideKeys, guideEntryTitle } from './guideEntryKey.js';
 

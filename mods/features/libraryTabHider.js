@@ -1,7 +1,7 @@
-import { detectCurrentPage } from './hideWatched.js';
+import { detectCurrentPage } from '../utils/page.js';
 import { LIBRARY_TAB_IDS } from '../ui/settings.js';
 import { configRead } from '../config.js';
-import { appendFileOnlyLog } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 
 const getHiddenLibraryTabIds = (configured) => {
   if (!Array.isArray(configured) || configured.length === 0) return new Set();

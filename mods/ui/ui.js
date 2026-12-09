@@ -11,7 +11,7 @@ import { noteReload, recentReload, clearReloadNote } from '../features/reloadCoo
 import { refreshIfFirstResponseMissed } from '../features/missedFirstResponse.js';
 import { reopenVideoAfterReload } from '../features/resumeOutOfVideo.js';
 import { openLaunchAction } from '../features/homeBarPreview.js';
-import { appendFileOnlyLog } from '../features/hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 import getCommandExecutor from './customCommandExecution.js';
 import { ensureGuideFiltered } from '../features/guideFilterGuard.js';
 import { t } from 'i18next';

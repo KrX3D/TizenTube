@@ -1,4 +1,4 @@
-import { appendFileOnlyLog } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 import { categoryState } from './logCategories.js';
 
 /**

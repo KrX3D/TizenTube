@@ -1,4 +1,4 @@
-import { appendFileOnlyLog } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 
 /**
  * videoBadges.js — read the badges on a video item, whatever renderer it is in.

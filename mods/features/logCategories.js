@@ -3,7 +3,7 @@ import { configRead } from '../config.js';
 // Log category filtering and verbosity (see AGENTS.md "Hard-won lessons").
 //
 // Every structured log line in this codebase goes through
-// hideWatched.js's appendFileOnlyLog, and every label is already namespaced
+// utils/log.js's appendFileOnlyLog, and every label is already namespaced
 // by feature ("playlist.batch_collect.fetching", "hideVideo.removed",
 // "adblock.stripped", ...). That existing convention is what makes filtering
 // possible without touching ~110 call sites: the text before the first dot

@@ -1,5 +1,7 @@
 import { configRead } from '../config.js';
-import { appendFileOnlyLog, getItemVideoId, consolidationApplies } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
+import { getItemVideoId } from '../utils/tileItem.js';
+import { consolidationApplies } from './hideWatched.js';
 import { shelfItemArrays } from './duplicateVideoHider.js';
 
 /**

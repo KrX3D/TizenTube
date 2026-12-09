@@ -1,5 +1,5 @@
 import { buttonItem, overlayPanelItemListRenderer, showModal } from './ytUI.js';
-import { appendFileOnlyLog } from '../features/hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 
 /**
  * browseTileMenu.js — draw the playlist and channel tile menu ourselves.

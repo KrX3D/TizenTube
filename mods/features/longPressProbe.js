@@ -1,4 +1,5 @@
-import { appendFileOnlyLog, detectCurrentPage } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
+import { detectCurrentPage } from '../utils/page.js';
 import { isCategoryEnabled } from './logCategories.js';
 
 /**
@@ -107,8 +108,8 @@ function onHoldReached() {
     holdTimer = null;
     if (!downAt) return;
     // resolveCommand.js reads this off the global rather than importing this
-    // module: it is imported by innerTubeCalls.js, which this file's own
-    // import of hideWatched.js would eventually close a cycle through.
+    // module: it is imported by innerTubeCalls.js, so importing it back would
+    // risk an import cycle.
     const w = { until: Date.now() + WINDOW_MS, left: MAX_WINDOW_COMMANDS, cmds: [], menu: 0 };
     window.__ttLongPressWindow = w;
     const p = {

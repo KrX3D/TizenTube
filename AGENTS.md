@@ -60,6 +60,10 @@ mods/                        # the userscript — THIS IS WHERE MOST FEATURE WOR
     language-names.js
     resources/*.json          # 27 language files — see "Translations" section
   utils/
+    log.js                     # appendFileOnlyLog / appendVisibleLog — the shared structured log
+                                # (file log, syslog, remote access page, on-screen console)
+    page.js                    # detectCurrentPage / detectPageFromResponse / detectAndStorePage
+    tileItem.js                # getItemVideoId / getItemTitle for any tile renderer shape
     ASTParser.js               # esprima/estraverse-based pattern finder, used to
                                 # locate YouTube's internal functions/classes that
                                 # aren't exposed by name (YouTube's TV app code is
@@ -148,7 +152,7 @@ scripts/tv-smoke-check/       # PC-side check of a TV over Remote Access (8098):
 | `autoFrameRate.js` | Matches TV frame rate to video (Tizen-specific `h5vcc.tizentube.SetFrameRate` API when available). |
 | `userAgentSpoofing.js` | UA string overrides. |
 | `enableFeatures.js` | Force-enables YouTube features normally gated because YT treats the TV as a low-end device. |
-| `hideWatched.js` | Watched-video hiding/threshold logic; also hosts shared logging helpers (`appendFileOnlyLog`) and playlist button injection used by `playlistContinue.js`. |
+| `hideWatched.js` | Watched-video hiding/threshold logic; also hosts playlist button injection used by `playlistContinue.js`. Logging and page detection live in `mods/utils/log.js` / `mods/utils/page.js`. |
 | `playlistContinue.js` | "Continue playlist" / queued-videos behavior, built on `hideWatched.js`'s helpers. |
 | `libraryTabHider.js` | Hides library tabs per `hiddenLibraryTabIds`. |
 | `specialPlaylistHider.js` | Hides Watch Later / Liked Videos shelves/tiles per `hiddenSpecialPlaylist*` config. |

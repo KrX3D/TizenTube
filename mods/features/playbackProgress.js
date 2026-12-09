@@ -1,5 +1,6 @@
 import { configRead } from '../config.js';
-import { appendFileOnlyLog, detectCurrentPage } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
+import { detectCurrentPage } from '../utils/page.js';
 import { noteProgressChanged } from './watchProgressStore.js';
 
 /**

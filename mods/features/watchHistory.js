@@ -1,5 +1,6 @@
 import { configRead } from '../config.js';
-import { appendFileOnlyLog, setWatchedLookup } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
+import { setWatchedLookup } from './hideWatched.js';
 import { readCachedWatchHistory, writeCachedWatchHistory } from './watchHistoryCache.js';
 
 /**

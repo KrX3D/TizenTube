@@ -1,5 +1,7 @@
 import { configRead } from '../config.js';
-import { appendFileOnlyLog, getItemVideoId, getItemTitle, detectCurrentPage } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
+import { detectCurrentPage } from '../utils/page.js';
+import { getItemVideoId, getItemTitle } from '../utils/tileItem.js';
 
 // Hide videos that already appeared higher up the same page.
 //

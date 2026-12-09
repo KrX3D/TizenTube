@@ -1,5 +1,5 @@
 import { configRead } from '../config.js';
-import { appendFileOnlyLog } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 
 /**
  * hdr.js — "Allow HDR" setting (enableHdr, default on). Ported from upstream

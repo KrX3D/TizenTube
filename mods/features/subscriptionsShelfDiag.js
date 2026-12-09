@@ -1,4 +1,4 @@
-import { appendFileOnlyLog } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 import { isCategoryEnabled } from './logCategories.js';
 
 // Diagnostics for the Subscriptions page shelf layout.

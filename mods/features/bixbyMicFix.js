@@ -1,5 +1,5 @@
 import { configRead, configChangeEmitter } from '../config.js';
-import { appendFileOnlyLog } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 
 /**
  * bixbyMicFix.js — stop Bixby stepping on YouTube's own voice search.

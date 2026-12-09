@@ -4,7 +4,8 @@ import { extractNavTabBrowseId } from '../features/shorts.js';
 import {
   isHiddenOnSubscriptions, knownUploaders, resolveUploaders, subscriptionHiddenChannels, toggleSubscriptionChannel, uploaderOf,
 } from '../features/subscriptionChannelFilter.js';
-import { appendFileOnlyLog, getItemTitle, getItemVideoId } from '../features/hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
+import { getItemTitle, getItemVideoId } from '../utils/tileItem.js';
 import { lockupSelectCommand } from '../features/lockupViewModel.js';
 import { fetchBrowseRaw } from '../features/playlistBatchCollect.js';
 import { t } from 'i18next';

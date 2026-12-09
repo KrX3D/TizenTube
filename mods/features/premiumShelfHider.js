@@ -1,5 +1,5 @@
 import { configRead } from '../config.js';
-import { appendFileOnlyLog } from './hideWatched.js';
+import { appendFileOnlyLog } from '../utils/log.js';
 
 // Hides YouTube Premium upsell shelves on Home, e.g. "Mit YouTube Premium noch
 // mehr LISA-Content ansehen" with the subtitle "Exklusiver Zugriff auf den
