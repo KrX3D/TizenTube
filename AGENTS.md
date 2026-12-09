@@ -116,6 +116,10 @@ scripts/runtime-syntax-check/ # CI-only: compiles built bundles in old V8 (run b
 scripts/npm-cleanup/          # local `npm unpublish` of old versions, with a 2FA code — the publish
                                 # workflow attempts removal too, but npm refuses it from any token it
                                 # still issues, so this is the only path that works
+scripts/pc-installer/         # PC-side PS1: installs a release .wgt over SDB from the PC (Host PC IP
+                                # need not be 127.0.0.1); keeps its state in installer-config.json (ignored)
+scripts/dns-watch/            # PC-side PS1: watches the LAN resolvers for the DNS stalls that starve
+                                # playback; writes dns-watch.log (ignored)
 scripts/tv-smoke-check/       # PC-side check of a TV over Remote Access (8098): status, logs, version
                                 # (window.__ttVersion), startup check (window.__ttInternals), main pages,
                                 # optional playback. Keep those two globals when touching userScript.js /
@@ -165,9 +169,10 @@ scripts/tv-smoke-check/       # PC-side check of a TV over Remote Access (8098):
 | `premiumShelfHider.js` | `hidePremiumShelves` (default off): removes YouTube Premium upsell shelves ("Mit YouTube Premium noch mehr …-Content ansehen") from `processShelves`, so both response paths are covered. They are ordinary `shelfRenderer`s with video tiles; matched on the header `avatarLockupRenderer` title containing "YouTube Premium", or "premium" plus a `YPC` badge style. Logs `premiumShelf.removed` with the title. Not `statementBannerRenderer`, which is a different Home entry. |
 | `pageAlertLog.js` | Logs (never removes) `alertWithActionsRenderer` entries among a page's rows, called from `processShelves`: the whole renderer as `pageAlert.seen` (verbatim, category 'other'), once per distinct content per session. Added after the 5.5 TV showed a "device too old for YouTube" banner on Home (2026-12-02) whose text the old diagnostic did not record. |
 | `subscriptionChannelFilter.js` | Channels hidden only on the Subscriptions page (and the subscriptions part of the home bar row), picked in `mods/ui/subscriptionChannelsSettings.js` from the channel list (browse `FEchannels`) plus the uploaders of feed videos. The picker fetches those pages with `fetchBrowseRaw` (playlistBatchCollect.js: captured context/headers, unpatched parse), because through the InnerTube client the parse hook strips watched videos and hidden channels first and the list came out empty; hidden channels are listed first. Feed tiles carry no channel id and often show an artist or "X und 2 weitere", so each video's uploader is looked up once via oEmbed (`author_name`) and cached in localStorage `ytaf-video-uploaders`; applied through `channelHider.js`'s `filterHiddenChannels` when the page is `subscriptions`. |
-| `subscriptionAgeSort.js` | Called from `consolidateShelves` (hideWatched.js) on Subscriptions: sorts the pooled videos newest first by the age line on the tile ("vor 22 Stunden", "3 days ago"; de/en only), because the first row ("Relevanteste") is sorted by relevance and would otherwise fill the top rows out of order. Tiles without a readable age take their predecessor's age; stable sort. Sorts within one response (plus carryover), not across continuation batches. Logs `consolidate.sortByAge`. |
+| `subscriptionAgeSort.js` | Called from `consolidateShelves` (hideWatched.js) on Subscriptions: sorts the pooled videos newest first by the age line on the tile ("vor 22 Stunden", "3 days ago"; de/en only), because the first row ("Relevanteste") is sorted by relevance and would otherwise fill the top rows out of order. Tiles without a readable age take their predecessor's age; stable sort. Across continuation batches: videos older than the oldest tile in the response's normal (feed) rows are held in the carryover and sorted again with the next response (at least one row is always built); the last response shows everything. Logs `consolidate.sortByAge` (with `frontier`, `held`). |
 | `internalsCheck.js` | Startup check (`enableInternalsCheck`, default on): once `resolveCommand` exists plus 10s, looks up every icon name TizenTube uses (its own `ICONS` list) in the app's icon registry (the big string-valued `Map` on `_yttv`) and the internals other modules find by string (`resolveCommand`, InnerTube `mappings`, `_yttv` `JSON.parse`, `ENABLE_PREVIEWS_WITH_SOUND`, `this.actionName`); once the first video plays (not when the `<video>` element appears, which YouTube TV has from start), the player container `customUI.js` patches and its button groups. Shows one toast per phase listing missing names, silent otherwise; logs under `internals.`. The result per phase is also kept in `window.__ttInternals` (`{ disabled: true }` when off) for `scripts/tv-smoke-check`. **Add new icon names to `ICONS` when you use them**, or they go unchecked. |
 | `injectorAlive.js` | CDP path only: `checkInjector()` waits for a fresh `window.__ttInjectorSeenAt` stamp (set by `injector.js`'s log poll every 2 s) and answers alive/gone/unknown. `resumeAfterSuspend.js` skips its wake reload when the injector is gone (a reload would bring back YouTube without the mod) and asks the user to reopen TizenTube. 'unknown' (proxy path, or a service older than the stamp) keeps the old behaviour. When the injected session's CDP connection drops, `injector.js` `reattach()` reconnects to the same debug port every 3 s (no relaunch), skips contexts that already carry the mod (`window.__ttStandalone`), and injects new ones; the page waits up to 15 s for that before giving up. Also logs once whether the page can use `tizen.application` (`standalone.pageApis`). If the injector is still gone, `requestServiceRestart()` starts the service with app-control data `ttReattach` (only possible where the page has `tizen.application`); `standalone/service/index.js` `onRequest` then calls `injector.reattachSaved()`, which reconnects to the debug port saved in `tt-debug-port.json` at each debug launch. The reopen toast is the last fallback. |
+| `missedFirstResponse.js` | After a wake reload (which skips the startup Home refetch on purpose), the page's own first response can be parsed before the mod is in place, leaving it unfiltered. The parse hook notes which pages its responses named (`noteResponsePage`); `ui.js` calls `refreshIfFirstResponseMissed` at startup, which refreshes the page in place after 3 s if it never saw its own response. Only for pages a response names (subscriptions, channel, history, library, playlists, playlist); Home cannot be checked. Logs `reload.firstResponseSeen` / `reload.firstResponseMissed`. |
 | `recentSearches.js` | `enableRecentSearches` (default on; ported from upstream #782): keeps the last 20 queries taken from `/youtubei/v1/search` request bodies (XHR and fetch) in localStorage `ytaf-recent-searches`; Settings > Navigation > Recent Searches runs one again via `searchEndpoint`. No colour key (yellow = debug console, blue = speed). |
 | `visualConsole.js` | On-screen debug console (`enableDebugConsole`) — shows version via `../../package.json`, executes commands via `resolveCommand`. |
 
@@ -230,6 +235,14 @@ Both paths fetch the userscript live from
 an `unpkg.com` fallback) — **never hardcode `@foxreis/tizentube`** (that's
 upstream's package; several forks that copy-paste from upstream get this
 wrong and end up running unmodified upstream code inside "their" fork).
+
+The CDP path also keeps the last pinned release on the TV
+(`tt-userscript.js`, index.js `writeUserScriptCache`) and injects it when
+the CDN takes longer than 2 s (`KEPT_AFTER_MS`). The service refreshes that
+copy in the background (`refreshKeptUserScript`: 2 min after start, then
+hourly; one registry request, bundle downloaded only on a new version), so a
+release published since the last launch runs on the next one even on the
+slow 5.5 TV.
 
 `standalone/service/`'s own source files (`index.js`, `injector.js`,
 `build-service.js`, `package.json`) are **not** the
@@ -406,7 +419,7 @@ Originally reported 2026-08-02 after the install issue above was fixed:
   success/error, DIAL service `require()` success/error, `uncaughtException`/
   `unhandledRejection`, proxy errors, first `/tv` request received) to a
   hardcoded `DEFAULT_LOG_HOST`/`DEFAULT_LOG_PORT` (currently
-  `192.168.50.57:3030`) — unconditional, no reliance on the page/userscript
+  a PC on the LAN, port `3030`) — unconditional, no reliance on the page/userscript
   ever loading, since the 6.5 crash happens before that point. The
   userscript's existing `logServer.js` also gained a standalone-mode path
   (`POST /tizentube/log` on the local service, which relays to
@@ -833,7 +846,7 @@ Originally reported 2026-08-02 after the install issue above was fixed:
   packages) — so a TV configured for standalone's proxy path can't use
   those without switching Host PC IP back and forth. A PC-side
   installer script (`scripts/pc-installer/`) was started as a workaround
-  for the install/update case but is not committed to this repo. TizenBrew's own CDP
+  for the install/update case (committed 2026-12-09). TizenBrew's own CDP
   injection has no equivalent workaround; whether it needs one is a
   separate, cross-repo question, not resolved here.
 

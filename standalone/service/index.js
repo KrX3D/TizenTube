@@ -1883,6 +1883,29 @@ const healthTimer = setInterval(() => {
 // Never the reason the process is kept alive.
 try { if (typeof healthTimer.unref === 'function') healthTimer.unref(); } catch (e) { }
 
+// Keeps the userscript copy on the TV at npm's latest while the service idles,
+// so a release published since the last launch runs on the next one. A launch
+// waits only 2 s for the CDN before injecting the kept copy, and the 5.5 TV
+// needs about 12 s, so without this a new release ran one launch late. The
+// first round waits so it never competes with a launch that started this
+// service; each round costs one small registry request, and the bundle is
+// only downloaded when the version changed.
+const KEPT_REFRESH_FIRST_MS = 120000;
+const KEPT_REFRESH_MS = 3600000;
+function refreshKeptUserScript() {
+    try {
+        if (injector && typeof injector.refreshKeptUserScript === 'function') {
+            injector.refreshKeptUserScript(relayInjectorLog);
+        }
+    } catch (e) { }
+}
+const keptRefreshFirst = setTimeout(refreshKeptUserScript, KEPT_REFRESH_FIRST_MS);
+const keptRefreshTimer = setInterval(refreshKeptUserScript, KEPT_REFRESH_MS);
+try {
+    if (typeof keptRefreshFirst.unref === 'function') keptRefreshFirst.unref();
+    if (typeof keptRefreshTimer.unref === 'function') keptRefreshTimer.unref();
+} catch (e) { }
+
 // dist/service.js's DIAL server generates UUIDs via the 'uuid' package, and
 // on-device logs showed it resolving to uuid's browser-targeted rng (needs
 // Web Crypto's crypto.getRandomValues, which Tizen's old Node service
