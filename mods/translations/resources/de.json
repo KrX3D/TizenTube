@@ -117,8 +117,7 @@
                             "player": "Player, Wiedergabe-Wiederherstellung, Untertitel",
                             "other": "Alles Übrige",
                             "sponsorblock": "SponsorBlock",
-                            "playbackDiag": "Wiedergabe-Aussetzer und Zeitmessung (aufwendig)",
-                            "subsShelf": "Layout der Abo-Regale"
+                            "playbackDiag": "Wiedergabe-Aussetzer und Zeitmessung (aufwendig)"
                         }
                     },
                     "debugConsole": {
