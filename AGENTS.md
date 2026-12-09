@@ -112,6 +112,10 @@ scripts/runtime-syntax-check/ # CI-only: compiles built bundles in old V8 (run b
 scripts/npm-cleanup/          # local `npm unpublish` of old versions, with a 2FA code — the publish
                                 # workflow attempts removal too, but npm refuses it from any token it
                                 # still issues, so this is the only path that works
+scripts/pc-installer/         # PC-side PS1: installs a release .wgt over SDB from the PC (Host PC IP
+                                # need not be 127.0.0.1); keeps its state in installer-config.json (ignored)
+scripts/dns-watch/            # PC-side PS1: watches the LAN resolvers for the DNS stalls that starve
+                                # playback; writes dns-watch.log (ignored)
 scripts/tv-smoke-check/       # PC-side check of a TV over Remote Access (8098): status, logs, version
                                 # (window.__ttVersion), startup check (window.__ttInternals), main pages,
                                 # optional playback. Keep those two globals when touching userScript.js /
@@ -829,7 +833,7 @@ Originally reported 2026-08-02 after the install issue above was fixed:
   packages) — so a TV configured for standalone's proxy path can't use
   those without switching Host PC IP back and forth. A PC-side
   installer script (`scripts/pc-installer/`) was started as a workaround
-  for the install/update case but is not committed to this repo. TizenBrew's own CDP
+  for the install/update case (committed 2026-12-09). TizenBrew's own CDP
   injection has no equivalent workaround; whether it needs one is a
   separate, cross-repo question, not resolved here.
 
