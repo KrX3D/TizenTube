@@ -231,6 +231,14 @@ an `unpkg.com` fallback) — **never hardcode `@foxreis/tizentube`** (that's
 upstream's package; several forks that copy-paste from upstream get this
 wrong and end up running unmodified upstream code inside "their" fork).
 
+The CDP path also keeps the last pinned release on the TV
+(`tt-userscript.js`, index.js `writeUserScriptCache`) and injects it when
+the CDN takes longer than 2 s (`KEPT_AFTER_MS`). The service refreshes that
+copy in the background (`refreshKeptUserScript`: 2 min after start, then
+hourly; one registry request, bundle downloaded only on a new version), so a
+release published since the last launch runs on the next one even on the
+slow 5.5 TV.
+
 `standalone/service/`'s own source files (`index.js`, `injector.js`,
 `build-service.js`, `package.json`) are **not** the
 same thing as top-level `service/` (the DIAL service) — the standalone
