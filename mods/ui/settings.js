@@ -843,7 +843,7 @@ export default function modernUI(update, parameters) {
                         },
                         {
                             name: t('settings.options.uiSettings.options.screenDimming.options.dimmingOpacity.title'),
-                            icon: 'LENS_BLUE',
+                            icon: 'EYE_OFF',
                             value: null,
                             menuId: 'tt-dimming-opacity',
                             menuHeader: {
