@@ -43,8 +43,8 @@ function parseArgs(argv) {
         const a = argv[i];
         const next = () => { if (i + 1 >= argv.length) usage(a + ' needs a value'); return argv[++i]; };
         if (a === '--tv') {
-            const m = /^([^=\s]+)=(\d{4})$/.exec(next());
-            if (!m) usage('--tv wants <ip>=<4-digit pin>');
+            const m = /^([^=\s]+)=(\d{8})$/.exec(next());
+            if (!m) usage('--tv wants <ip>=<8-digit pin>');
             opts.tvs.push({ host: m[1], pin: m[2] });
         } else if (a === '--expect') opts.expect = next();
         else if (a === '--play') {
@@ -105,6 +105,8 @@ function makeClient(tv, port) {
         const r = await request(tv, port, method, path, body, timeoutMs);
         if (r.status === 401) throw new PinError('PIN wrong (each wrong PIN counts towards the 10-minute lockout)');
         if (r.status === 429) throw new PinError('this PC is locked out for 10 minutes after wrong PINs');
+        if (r.status === 423) throw new PinError('remote access is locked after 30 wrong PINs; make a New PIN on the TV');
+        if (r.status === 403) throw new PinError('refused: --tv must be the TV\'s own IP address (Host check)');
         return r;
     }
     // Runs code in the YouTube page. Returns the parsed value, or throws.

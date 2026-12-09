@@ -10,16 +10,27 @@
 // Core modules only, so index.js can create this before any require() that
 // might fail: the startup lines are the ones worth having.
 //
-// Access needs a 4-digit PIN. It is kept on the TV across restarts, so a
-// bookmark with ?pin= keeps working; a new one can be made from Settings.
+// Access needs an 8-digit PIN (crypto.randomBytes). It is kept on the TV
+// across restarts, so a bookmark with ?pin= keeps working; a new one can be
+// made from Settings. ?pin= is only taken on GET /, which swaps it for a
+// session cookie and redirects to a URL without it; scripts send X-TT-Pin.
+// 10 wrong PINs lock one address out for 10 minutes; 30 wrong PINs within an
+// hour from anywhere lock the page until a new PIN is made on the TV.
 // Off by default; the page's setting turns it on and the choice is kept, so
-// the port is also there before the page loads (startup problems).
+// the port is also there before the page loads (startup problems). Running
+// code is never kept: it is off after a service start and turns itself off
+// 2 hours after it was switched on.
+//
+// Requests must name the TV's own LAN address as Host (DNS rebinding) and a
+// present Origin must match it (CSRF); eval also needs a JSON content type,
+// which a cross-site form or no-cors fetch cannot send.
 
 const http = require('http');
 const url = require('url');
 const os = require('os');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const REMOTE_PORT = 8098;
 const STATE_FILE = 'tt-remote-access.json';
@@ -28,10 +39,42 @@ const MAX_MESSAGE = 4000;
 const MAX_EVAL_SOURCE = 100000;
 const MAX_FAILURES = 10;
 const LOCKOUT_MS = 10 * 60 * 1000;
+const GLOBAL_MAX_FAILURES = 30;
+const GLOBAL_WINDOW_MS = 60 * 60 * 1000;
 const VIEWER_WINDOW_MS = 10000;
+const EVAL_TTL_MS = 2 * 60 * 60 * 1000;
+const PIN_DIGITS = 8;
+const PIN_RE = /^\d{8}$/;
+const SESSION_COOKIE = 'tt_session';
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const MAX_SESSIONS = 20;
 
+// Rejection sampling, so every 8-digit value is equally likely.
 function newPin() {
-    return String(Math.floor(1000 + Math.random() * 9000));
+    const range = Math.pow(10, PIN_DIGITS);
+    const limit = 4294967296 - (4294967296 % range);
+    let n;
+    do { n = crypto.randomBytes(4).readUInt32BE(0); } while (n >= limit);
+    const digits = String(n % range);
+    return new Array(PIN_DIGITS - digits.length + 1).join('0') + digits;
+}
+
+// Same length compare without an early exit, so timing tells nothing.
+function sameSecret(a, b) {
+    a = String(a); b = String(b);
+    if (a.length !== b.length) return false;
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+    return diff === 0;
+}
+
+function parseCookies(header) {
+    const out = {};
+    String(header || '').split(';').forEach(function (part) {
+        const i = part.indexOf('=');
+        if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+    });
+    return out;
 }
 
 function lanAddresses() {
@@ -58,9 +101,14 @@ function lanAddresses() {
 function createRemoteAccess(opts) {
     const lines = [];
     let nextId = 1;
-    let state = { enabled: false, evalEnabled: false, pin: newPin() };
+    // evalEnabled is never written to the file; locked is, so a restart does
+    // not hand out a fresh failure budget.
+    let state = { enabled: false, evalEnabled: false, pin: newPin(), locked: false };
+    let evalUntil = 0;
     let server = null;
-    const failures = {};
+    let failures = {};
+    let globalFailures = [];
+    let sessions = {};
     let lastViewerAt = 0;
 
     function log(level, message) {
@@ -79,18 +127,33 @@ function createRemoteAccess(opts) {
         if (!file) return;
         try {
             const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+            const keptPin = PIN_RE.test(String(data.pin));
             state = {
                 enabled: data.enabled === true,
-                evalEnabled: data.evalEnabled === true,
-                pin: /^\d{4}$/.test(String(data.pin)) ? String(data.pin) : state.pin
+                evalEnabled: false,
+                pin: keptPin ? String(data.pin) : state.pin,
+                locked: keptPin && data.locked === true
             };
+            // An older 4-digit PIN (or none) is replaced once, here.
+            if (!keptPin || data.evalEnabled) save();
+            if (!keptPin) log('INFO', 'PIN replaced by a longer one; old links stop working');
         } catch (e) { }
     }
 
     function save() {
         const file = statePath();
         if (!file) return;
-        try { fs.writeFileSync(file, JSON.stringify(state), { mode: 0o600 }); } catch (e) { }
+        const kept = { enabled: state.enabled, pin: state.pin, locked: state.locked };
+        try { fs.writeFileSync(file, JSON.stringify(kept), { mode: 0o600 }); } catch (e) { }
+    }
+
+    function evalActive() {
+        if (state.evalEnabled && Date.now() >= evalUntil) {
+            state.evalEnabled = false;
+            evalUntil = 0;
+            log('INFO', 'running code switched off after 2 hours');
+        }
+        return state.evalEnabled;
     }
 
     function addLog(entry) {
@@ -122,9 +185,12 @@ function createRemoteAccess(opts) {
 
     function info() {
         const ips = lanAddresses();
+        const evalOn = evalActive();
         return {
             enabled: state.enabled,
-            evalEnabled: state.evalEnabled,
+            evalEnabled: evalOn,
+            evalUntil: evalOn ? evalUntil : 0,
+            locked: state.locked,
             // Starting counts: listen() is async, and the page asks right after
             // turning this on. A failed listen clears server.
             listening: !!server,
@@ -137,12 +203,17 @@ function createRemoteAccess(opts) {
 
     // ── HTTP ────────────────────────────────────────────────────────────────
 
-    function send(res, status, type, body) {
-        res.writeHead(status, {
+    function send(res, status, type, body, extra) {
+        const headers = {
             'Content-Type': type,
             'Cache-Control': 'no-store',
-            'X-Content-Type-Options': 'nosniff'
-        });
+            'X-Content-Type-Options': 'nosniff',
+            'Referrer-Policy': 'no-referrer',
+            'X-Frame-Options': 'DENY',
+            'Content-Security-Policy': "frame-ancestors 'none'"
+        };
+        if (extra) Object.keys(extra).forEach(function (k) { headers[k] = extra[k]; });
+        res.writeHead(status, headers);
         res.end(body);
     }
 
@@ -154,24 +225,82 @@ function createRemoteAccess(opts) {
         return String((req.socket && req.socket.remoteAddress) || '');
     }
 
-    function checkPin(req, query) {
-        const ip = clientIp(req);
-        const f = failures[ip];
-        if (f && f.lockedUntil > Date.now()) return 'locked';
-        const given = String(query.pin || req.headers['x-tt-pin'] || '');
-        if (given === state.pin) {
-            delete failures[ip];
-            return 'ok';
-        }
-        const entry = f || { count: 0, lockedUntil: 0 };
+    function pruneFailures(now) {
+        Object.keys(failures).forEach(function (ip) {
+            const f = failures[ip];
+            if (f.lockedUntil <= now && now - f.lastAt > LOCKOUT_MS) delete failures[ip];
+        });
+        globalFailures = globalFailures.filter(function (at) { return now - at < GLOBAL_WINDOW_MS; });
+    }
+
+    function noteFailure(ip) {
+        const now = Date.now();
+        pruneFailures(now);
+        const entry = failures[ip] || { count: 0, lockedUntil: 0, lastAt: 0 };
         entry.count++;
+        entry.lastAt = now;
         if (entry.count >= MAX_FAILURES) {
             entry.count = 0;
-            entry.lockedUntil = Date.now() + LOCKOUT_MS;
+            entry.lockedUntil = now + LOCKOUT_MS;
             log('WARN', 'too many wrong PINs from ' + ip + ', locked for 10 minutes');
         }
         failures[ip] = entry;
+        globalFailures.push(now);
+        if (globalFailures.length >= GLOBAL_MAX_FAILURES && !state.locked) {
+            state.locked = true;
+            sessions = {};
+            save();
+            log('WARN', GLOBAL_MAX_FAILURES + ' wrong PINs within an hour (last from ' + ip + '): remote access locked until a new PIN is made on the TV');
+        }
+    }
+
+    function newSession() {
+        const now = Date.now();
+        Object.keys(sessions).forEach(function (id) { if (sessions[id] <= now) delete sessions[id]; });
+        const ids = Object.keys(sessions);
+        if (ids.length >= MAX_SESSIONS) {
+            ids.sort(function (a, b) { return sessions[a] - sessions[b]; });
+            delete sessions[ids[0]];
+        }
+        const id = crypto.randomBytes(24).toString('hex');
+        sessions[id] = now + SESSION_TTL_MS;
+        return id;
+    }
+
+    function hasSession(req) {
+        const id = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+        if (!id || !Object.prototype.hasOwnProperty.call(sessions, id)) return false;
+        if (sessions[id] <= Date.now()) { delete sessions[id]; return false; }
+        return true;
+    }
+
+    // 'ok' | 'locked' (this address) | 'closed' (all, until a new PIN)
+    // | 'missing' | 'wrong'. Only a PIN that was given and is wrong counts as
+    // a failure: a stale cookie after a restart must not lock anyone out.
+    function checkAuth(req, pinFromQuery) {
+        if (state.locked) return 'closed';
+        const ip = clientIp(req);
+        const f = failures[ip];
+        if (f && f.lockedUntil > Date.now()) return 'locked';
+        const given = String(pinFromQuery || req.headers['x-tt-pin'] || '');
+        if (!given) return hasSession(req) ? 'ok' : 'missing';
+        if (sameSecret(given, state.pin)) {
+            delete failures[ip];
+            return 'ok';
+        }
+        noteFailure(ip);
         return 'wrong';
+    }
+
+    // Host must be this TV's own LAN address on this port: a DNS rebinding
+    // page carries its own name. A present Origin must be that same address.
+    function allowedRequest(req) {
+        const host = String(req.headers.host || '').toLowerCase();
+        const hosts = lanAddresses().map(function (ip) { return ip + ':' + REMOTE_PORT; });
+        if (hosts.indexOf(host) < 0) return false;
+        const origin = req.headers.origin;
+        if (origin !== undefined && origin !== 'http://' + host) return false;
+        return true;
     }
 
     function readBody(req, limit, done) {
@@ -193,14 +322,34 @@ function createRemoteAccess(opts) {
         const pathname = parsed.pathname || '/';
         const query = parsed.query || {};
 
-        const auth = checkPin(req, query);
-        if (auth === 'locked') return send(res, 429, 'text/plain; charset=utf-8', 'Too many wrong PINs. Try again in 10 minutes.');
+        if (!allowedRequest(req)) {
+            log('WARN', 'refused request from ' + clientIp(req) + ': Host ' + JSON.stringify(String(req.headers.host || '')) + ', Origin ' + JSON.stringify(String(req.headers.origin || '')));
+            return send(res, 403, 'text/plain; charset=utf-8', 'Open this page by the TV\'s IP address, e.g. http://<tv-ip>:' + REMOTE_PORT + '/');
+        }
+
+        const isPage = pathname === '/' && req.method === 'GET';
+        const auth = checkAuth(req, isPage ? query.pin : null);
+        const refuse = function (status, message) {
+            return isPage ? send(res, status, 'text/plain; charset=utf-8', message) : sendJson(res, status, { error: message });
+        };
+        if (auth === 'closed') return refuse(423, 'Locked after too many wrong PINs. Make a new PIN on the TV (Settings > Remote Access > New PIN).');
+        if (auth === 'locked') return refuse(429, 'Too many wrong PINs. Try again in 10 minutes.');
         if (auth !== 'ok') {
-            if (pathname === '/' && req.method === 'GET') return send(res, 401, 'text/html; charset=utf-8', PIN_PAGE);
+            if (isPage) return send(res, 401, 'text/html; charset=utf-8', PIN_PAGE);
             return sendJson(res, 401, { error: 'PIN missing or wrong' });
         }
 
-        if (pathname === '/' && req.method === 'GET') return send(res, 200, 'text/html; charset=utf-8', REMOTE_PAGE);
+        if (isPage) {
+            // A PIN in the URL is swapped for a cookie and dropped from the
+            // address bar, history and later bookmarks.
+            if (query.pin) {
+                return send(res, 303, 'text/plain; charset=utf-8', 'See /', {
+                    'Location': '/',
+                    'Set-Cookie': SESSION_COOKIE + '=' + newSession() + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' + (SESSION_TTL_MS / 1000)
+                });
+            }
+            return send(res, 200, 'text/html; charset=utf-8', REMOTE_PAGE);
+        }
 
         if (pathname === '/api/logs' && req.method === 'GET') {
             lastViewerAt = Date.now();
@@ -217,11 +366,12 @@ function createRemoteAccess(opts) {
                 log('ERROR', 'health check failed: ' + (e && e.stack || e));
                 health = { error: 'health check failed; see the log' };
             }
-            return sendJson(res, 200, { evalEnabled: state.evalEnabled, pageReachable: !!(opts.canEvaluate && opts.canEvaluate()), health: health });
+            return sendJson(res, 200, { evalEnabled: evalActive(), pageReachable: !!(opts.canEvaluate && opts.canEvaluate()), health: health });
         }
 
         if (pathname === '/api/eval' && req.method === 'POST') {
-            if (!state.evalEnabled) return sendJson(res, 403, { error: 'Running code is turned off in TizenTube settings on the TV.' });
+            if (!evalActive()) return sendJson(res, 403, { error: 'Running code is turned off in TizenTube settings on the TV (it turns itself off after 2 hours).' });
+            if (!/^application\/json(\s*;|$)/i.test(String(req.headers['content-type'] || ''))) return sendJson(res, 415, { error: 'Expected Content-Type: application/json' });
             return readBody(req, MAX_EVAL_SOURCE, function (err, body) {
                 if (err) return sendJson(res, 413, { error: 'Code too large' });
                 let code = '';
@@ -271,12 +421,25 @@ function createRemoteAccess(opts) {
      */
     function applyState(wanted) {
         if (!wanted || typeof wanted !== 'object') return info();
+        const wasEval = evalActive();
+        const fresh = wanted.newPin === true;
         const next = {
             enabled: wanted.enabled === true,
             evalEnabled: wanted.enabled === true && wanted.evalEnabled === true,
-            pin: wanted.newPin === true ? newPin() : state.pin
+            pin: fresh ? newPin() : state.pin,
+            // Only a new PIN made on the TV opens a page closed by the
+            // global failure budget.
+            locked: fresh ? false : state.locked
         };
-        const changed = next.enabled !== state.enabled || next.evalEnabled !== state.evalEnabled || next.pin !== state.pin;
+        // Kept from when it was switched on: the page repeats its wish on
+        // every load and setting change, which must not extend it.
+        if (next.evalEnabled && !wasEval) {
+            evalUntil = Date.now() + EVAL_TTL_MS;
+            log('INFO', 'running code switched on until ' + new Date(evalUntil).toISOString());
+        }
+        if (!next.evalEnabled) evalUntil = 0;
+        const changed = next.enabled !== state.enabled || next.pin !== state.pin || next.locked !== state.locked;
+        if (fresh) { sessions = {}; failures = {}; globalFailures = []; }
         state = next;
         if (changed) save();
         if (state.enabled) start(); else stop();
@@ -300,7 +463,7 @@ function createRemoteAccess(opts) {
 const PIN_PAGE = '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TizenTube remote</title>'
     + '<style>body{background:#111;color:#eee;font-family:Arial,sans-serif;display:flex;justify-content:center;padding-top:15vh}form{background:#1e1e1e;padding:24px;border-radius:12px}input,button{font-size:20px;padding:10px;border-radius:8px;border:1px solid #444;background:#2a2a2a;color:#fff}button{background:#c00;border:none;margin-left:8px;cursor:pointer}</style></head>'
     + '<body><form onsubmit="location.search=\'?pin=\'+encodeURIComponent(this.pin.value);return false">'
-    + '<p id="t">PIN from the TV (Settings &gt; Remote access):</p><input name="pin" inputmode="numeric" maxlength="4" autofocus><button>OK</button></form>'
+    + '<p id="t">PIN from the TV (Settings &gt; Remote access):</p><input name="pin" inputmode="numeric" maxlength="8" autocomplete="off" autofocus><button>OK</button></form>'
     + '<script>if(/^de/i.test(navigator.language||""))document.getElementById("t").textContent="PIN vom TV (Einstellungen > Fernzugriff):";</script></body></html>';
 
 const REMOTE_PAGE = String.raw`<!DOCTYPE html>
@@ -350,7 +513,6 @@ const REMOTE_PAGE = String.raw`<!DOCTYPE html>
     : { pause: 'Pause', resume: 'Resume', clear: 'Clear', save: 'Download', copy: 'Copy', copied: 'Copied', copyTitle: 'Copies only the lines shown (filtered)', saveTitle: 'Downloads every line, unfiltered', filter: 'Filter', all: 'all', run: 'Run (Ctrl+Enter)',
       offline: 'TV not reachable', lines: 'lines', pageNo: 'YouTube page not reachable (debugger launch path only)',
       hint: 'Runs in the YouTube page. Promises are awaited.', note: 'Page logs arrive while this page is open (from when it was opened, not before).' };
-  var pin = (/[?&]pin=(\d+)/.exec(location.search) || [])[1] || '';
   var $ = function (id) { return document.getElementById(id); };
   $('pause').textContent = L.pause; $('clear').textContent = L.clear; $('save').textContent = L.save;
   $('copy').textContent = L.copy; $('copy').title = L.copyTitle; $('save').title = L.saveTitle;
@@ -358,8 +520,13 @@ const REMOTE_PAGE = String.raw`<!DOCTYPE html>
   var all = [], since = 0, paused = false, logEl = $('log');
 
   function api(path, init) {
-    init = init || {}; init.headers = Object.assign({ 'X-TT-Pin': pin }, init.headers || {});
-    return fetch(path, init).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.status); return j; }); });
+    // The session cookie carries the login; when it is gone (service
+    // restart, new PIN), back to the PIN form.
+    init = init || {}; init.credentials = 'same-origin';
+    return fetch(path, init).then(function (r) {
+      if (r.status === 401) { location.href = '/'; throw new Error('PIN'); }
+      return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.status); return j; });
+    });
   }
   function rank(l) { return l === 'ERROR' ? 2 : l === 'WARN' ? 1 : 0; }
   function visible(x) {

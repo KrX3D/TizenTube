@@ -27,4 +27,6 @@ Exit code 0 = nothing failed, 1 = a check failed, 2 = bad arguments.
 It changes no settings and nothing on the account, but opening pages moves the
 TV's UI (it ends on Home), and `--play` puts the video into the watch history,
 so playback is opt-in. A wrong PIN counts towards the TV's lockout (10 wrong
-PINs lock the PC out for 10 minutes); the script stops that TV at the first 401.
+PINs lock the PC out for 10 minutes, 30 within an hour from anywhere lock the
+page until a New PIN is made on the TV); the script stops that TV at the first
+401. `--tv` must be the TV's IP address: the page refuses any other `Host`.
