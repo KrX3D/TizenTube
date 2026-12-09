@@ -202,7 +202,7 @@ What has to be allowed between VLANs (e.g. in UniFi) for each feature. Nothing h
 
 **Remote Access in short:**
 
-1. On the TV: Settings > Miscellaneous > Remote Access > *Enable Remote Access*. The menu row then shows the address, e.g. `http://192.168.70.115:8098/?pin=1234`.
+1. On the TV: Settings > Miscellaneous > Remote Access > *Enable Remote Access*. The menu row then shows the address, e.g. `http://192.168.1.50:8098/?pin=1234`.
 2. On the notebook or phone: open that address, or pick *Show Address and QR Code* and scan it. Without `?pin=` the page asks for the PIN. The PIN is swapped for a session cookie and dropped from the address; scripts send it as the `X-TT-Pin` header instead.
 3. The PIN stays the same across restarts, so a bookmark with `?pin=` keeps working; *New PIN* replaces it. An older 4-digit PIN is replaced once by an 8-digit one, so old bookmarks need updating.
 

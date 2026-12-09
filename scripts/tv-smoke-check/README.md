@@ -8,8 +8,8 @@ On each TV first: Settings > Remote Access on, and **Allow running code** on
 (without it only the status and log checks run). The PIN is shown there.
 
 ```
-node scripts/tv-smoke-check/smoke-check.cjs --tv 192.168.70.115=1234 --tv 192.168.70.169=5678
-node scripts/tv-smoke-check/smoke-check.cjs --tv 192.168.70.115=1234 --play <videoId>
+node scripts/tv-smoke-check/smoke-check.cjs --tv 192.168.1.50=1234 --tv 192.168.1.51=5678
+node scripts/tv-smoke-check/smoke-check.cjs --tv 192.168.1.50=1234 --play <videoId>
 ```
 
 | Check | How |
