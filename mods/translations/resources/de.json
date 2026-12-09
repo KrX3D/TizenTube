@@ -648,7 +648,14 @@
         "hideWatchedExemptionRemoved": "„{{name}}“ blendet gesehene Videos wieder aus.",
         "markWatchedWorking": "YouTube wird mitgeteilt, dass dies gesehen wurde…",
         "markWatchedOnAccount": "Im Konto als gesehen markiert — andere Geräte blenden es ebenfalls aus.",
-        "markWatchedFailed": "YouTube hat das nicht übernommen, daher wurde nichts ausgeblendet — es bleibt hier und auf anderen Geräten unverändert."
+        "markWatchedFailed": "YouTube hat das nicht übernommen, daher wurde nichts ausgeblendet — es bleibt hier und auf anderen Geräten unverändert.",
+        "dnsNotice": {
+            "title": "Videos können nicht laden",
+            "tv": "Die Namensauflösung (DNS) des Fernsehers antwortet nicht. Deine DNS-Server antworten, also hängt der Fernseher selbst. Wenn es nicht von selbst zurückkommt, starte den Fernseher neu.",
+            "servers": "Kein DNS-Server antwortet dem Fernseher ({{servers}}). Prüfe das Netzwerk und die DNS-Server.",
+            "unknown": "Die Namensauflösung (DNS) des Fernsehers antwortet nicht.",
+            "recovered": "DNS antwortet wieder. Öffne das Video neu, falls es noch hängt."
+        }
     },
     "general": {
         "dislikes": "Dislikes",

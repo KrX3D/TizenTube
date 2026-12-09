@@ -45,10 +45,12 @@ const net = require('net');
 // viewer waits through.
 const HEDGE_MS = 400;
 
-// After this many answers inside HEDGE_MS, getaddrinfo is trusted and nothing
-// is hedged any more. A healthy TV therefore pays for at most this many extra
-// queries, and usually none: the first lookups happen before any page loads.
-const TRUST_AFTER = 3;
+// getaddrinfo used to be trusted for good after three quick answers, and from
+// then on nothing was hedged. That is the state every TV reaches within its
+// first lookups, so the fallback was off by the time it was needed: on the 6.5
+// TV (2026-12-09) getaddrinfo stopped answering an hour into a session. The
+// hedge stays on now. It costs one timer per lookup, and a second query only
+// when getaddrinfo has already taken HEDGE_MS.
 
 // Used only when dns.getServers() offers nothing that is not loopback, which
 // is the case the issue describes. Worth being explicit about: it sends this
@@ -149,10 +151,8 @@ function installDnsFallback(logServiceEvent) {
 
     const systemLookup = dns.lookup;
     // 'hedge'  — ask getaddrinfo, open the second path if it stays silent
-    // 'system' — getaddrinfo has proved itself; nothing else is asked
     // 'cares'  — getaddrinfo has proved it will not answer
     let mode = 'hedge';
-    let quickAnswers = 0;
     let reported = false;
 
     function normaliseArgs(options) {
@@ -195,7 +195,6 @@ function installDnsFallback(logServiceEvent) {
         }
 
         let settled = false;
-        const startedAt = Date.now();
 
         const viaCares = (reason) => {
             const wants6 = Number(opts.family) === 6;
@@ -238,33 +237,26 @@ function installDnsFallback(logServiceEvent) {
 
         if (mode === 'cares') return viaCares('known');
 
-        let hedge = null;
-        if (mode === 'hedge') {
-            // Deliberately not unref'd. A lookup someone is waiting on is real
-            // pending work, and an unref'd timer does not hold the event loop
-            // open — so with getaddrinfo hung and nothing else going on, the
-            // hedge never fired and the lookup never settled at all. Caught by
-            // the test, which has no server listening to keep the loop alive;
-            // on a TV the service's own listener hid it.
-            hedge = setTimeout(() => {
-                if (settled) return;
-                viaCares('silent');
-            }, HEDGE_MS);
-        }
+        // Deliberately not unref'd. A lookup someone is waiting on is real
+        // pending work, and an unref'd timer does not hold the event loop
+        // open — so with getaddrinfo hung and nothing else going on, the
+        // hedge never fired and the lookup never settled at all. Caught by
+        // the test, which has no server listening to keep the loop alive;
+        // on a TV the service's own listener hid it.
+        const hedge = setTimeout(() => {
+            if (settled) return;
+            viaCares('silent');
+        }, HEDGE_MS);
 
         let systemCalled = false;
         try {
             systemLookup.call(dns, name, opts, function (err, address, family) {
                 if (systemCalled) return;
                 systemCalled = true;
-                if (hedge) clearTimeout(hedge);
+                clearTimeout(hedge);
                 if (settled) return;
 
                 if (!err) {
-                    if (mode === 'hedge' && (Date.now() - startedAt) < HEDGE_MS) {
-                        quickAnswers++;
-                        if (quickAnswers >= TRUST_AFTER) mode = 'system';
-                    }
                     settled = true;
                     // Passed straight through: with options.all the arguments
                     // are already the array shape the caller asked for.
@@ -278,12 +270,15 @@ function installDnsFallback(logServiceEvent) {
                 viaCares('error');
             });
         } catch (e) {
-            if (hedge) clearTimeout(hedge);
+            clearTimeout(hedge);
             if (!settled) viaCares('threw');
         }
     }
 
     lookup.__ttDnsFallback = true;
+    // The unpatched getaddrinfo, for the DNS watch in index.js: through the
+    // patched lookup a TV whose resolver is stuck would look healthy.
+    lookup.__ttSystemLookup = systemLookup;
     try {
         dns.lookup = lookup;
     } catch (e) {
@@ -296,4 +291,59 @@ function installDnsFallback(logServiceEvent) {
     return true;
 }
 
-module.exports = { installDnsFallback: installDnsFallback, isLoopback: isLoopback, pickServers: pickServers };
+/**
+ * Ask each DNS server directly for name, bypassing getaddrinfo, so a failed
+ * lookup can be pinned on the TV's resolver (a server answered) or on the
+ * servers and the path to them (none did). Each server gets its own
+ * dns.Resolver where that exists. Node 4.4.3 (Tizen 5.5) has none, and
+ * setServers there is process-wide, so it asks once through dns.resolve4 with
+ * the system's servers and reports them as one entry.
+ *
+ * @param {(results: {server: string, ok: boolean, ms: number, error?: string}[]) => void} done
+ */
+function probeServers(name, timeoutMs, done) {
+    const servers = pickServers().servers;
+    const probes = [];
+    if (typeof dns.Resolver === 'function') {
+        servers.forEach((server) => {
+            try {
+                // timeout/tries are ignored by engines that predate them; the
+                // timer below bounds the probe either way.
+                const resolver = new dns.Resolver({ timeout: timeoutMs, tries: 1 });
+                resolver.setServers([server]);
+                probes.push({ server: server, resolve4: resolver.resolve4.bind(resolver) });
+            } catch (e) { }
+        });
+    }
+    if (!probes.length && typeof dns.resolve4 === 'function') {
+        probes.push({ server: servers.join(','), resolve4: dns.resolve4.bind(dns) });
+    }
+    if (!probes.length) return done([]);
+
+    const results = [];
+    let left = probes.length;
+    probes.forEach((probe) => {
+        const startedAt = Date.now();
+        let finished = false;
+        const finish = (err, addresses) => {
+            if (finished) return;
+            finished = true;
+            const result = { server: probe.server, ok: !err && !!(addresses && addresses.length), ms: Date.now() - startedAt };
+            if (!result.ok) result.error = err ? (err.code || err.message || String(err)) : 'no address';
+            results.push(result);
+            if (--left === 0) done(results);
+        };
+        const timer = setTimeout(() => finish(new Error('timeout')), timeoutMs);
+        try {
+            probe.resolve4(name, (err, addresses) => {
+                clearTimeout(timer);
+                finish(err, addresses);
+            });
+        } catch (e) {
+            clearTimeout(timer);
+            finish(e);
+        }
+    });
+}
+
+module.exports = { installDnsFallback: installDnsFallback, isLoopback: isLoopback, pickServers: pickServers, probeServers: probeServers };

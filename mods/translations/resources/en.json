@@ -648,7 +648,14 @@
         "hideWatchedExemptionRemoved": "“{{name}}” hides watched videos again.",
         "markWatchedWorking": "Telling YouTube this has been watched…",
         "markWatchedOnAccount": "Marked as watched on your account — your other devices will hide it too.",
-        "markWatchedFailed": "YouTube would not accept this, so nothing was hidden — it stays as it is here and on your other devices."
+        "markWatchedFailed": "YouTube would not accept this, so nothing was hidden — it stays as it is here and on your other devices.",
+        "dnsNotice": {
+            "title": "Videos can't load",
+            "tv": "The TV's name lookup (DNS) is not answering. Your DNS servers do answer, so the TV itself is stuck. If it does not come back, restart the TV.",
+            "servers": "No DNS server answers the TV ({{servers}}). Check the network and the DNS servers.",
+            "unknown": "The TV's name lookup (DNS) is not answering.",
+            "recovered": "DNS answers again. Reopen the video if it is still stuck."
+        }
     },
     "general": {
         "dislikes": "Dislikes",
