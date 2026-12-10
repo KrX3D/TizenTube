@@ -67,6 +67,41 @@ const KILL_ANSWER_WAIT_MS = 3000;
 let _relaySyslog = null;
 function setSyslogRelay(fn) { _relaySyslog = typeof fn === 'function' ? fn : null; }
 
+// Settings transfer on this path: the page is real https://youtube.com and
+// cannot fetch anything http://, so it leaves requests in window.
+// __ttRequestQueue and this carries them to the local service and writes the
+// answer back. Only this project's own service is ever called, and only
+// its settings routes — the path is checked here rather than trusted, because it
+// arrives from the page.
+const BRIDGE_ORIGIN = 'http://localhost:8085';
+const BRIDGE_ALLOWED = new RegExp('^/tizentube/settings(/(share|stop|peers|peer|hello))?([?][^#]*)?$');
+
+function serveBridgeRequest(client, request) {
+    const id = request && typeof request.id === 'string' ? request.id : null;
+    if (!id) return;
+
+    const answer = (result) => {
+        client.Runtime.evaluate({
+            // The whole result goes through JSON.stringify, so nothing from a
+            // peer can break out of the literal and become code in the page.
+            expression: '(function(){ window.__ttRequestResults = window.__ttRequestResults || {}; window.__ttRequestResults['
+                + JSON.stringify(id) + '] = ' + JSON.stringify(result) + '; })()',
+            returnByValue: true
+        }).catch(() => { });
+    };
+
+    const path = request && typeof request.path === 'string' ? request.path : '';
+    if (!BRIDGE_ALLOWED.test(path)) return answer({ error: 'path not allowed' });
+
+    const options = request.body
+        ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request.body), timeout: 10000 }
+        : { method: 'GET', timeout: 10000 };
+
+    fetch(BRIDGE_ORIGIN + path, options)
+        .then((res) => res.json().then((body) => answer({ body })))
+        .catch((err) => answer({ error: String((err && err.message) || err) }));
+}
+
 // The TV home bar row (mods/features/homeBarPreview.js) and the tile a launch
 // came from. Set by index.js, which owns the file and the pending action.
 let _homeBarHooks = null;
@@ -193,7 +228,7 @@ function pollLogQueue(client, relayLog) {
             // because this poll already competes with YouTube's own rendering.
             // The home bar row rides along: set by homeBarPreview.js when it
             // changes, so it is null on almost every poll and costs nothing.
-            expression: '(function(){ window.__ttInjectorSeenAt = Date.now();' + (viewer === null ? '' : ' window.__ttRemoteViewer = ' + viewer + ';') + dnsState() + ' var q = window.__ttLogQueue || []; window.__ttLogQueue = []; var s = window.__ttSyslogQueue || []; window.__ttSyslogQueue = []; var h = window.__ttHomeBarPreview || null; window.__ttHomeBarPreview = null; var r = window.__ttRemoteAccess || null; window.__ttRemoteAccess = null; return JSON.stringify({ logs: q, syslog: s, homeBar: h, remote: r }); })()',
+            expression: '(function(){ window.__ttInjectorSeenAt = Date.now();' + (viewer === null ? '' : ' window.__ttRemoteViewer = ' + viewer + ';') + dnsState() + ' var q = window.__ttLogQueue || []; window.__ttLogQueue = []; var s = window.__ttSyslogQueue || []; window.__ttSyslogQueue = []; var h = window.__ttHomeBarPreview || null; window.__ttHomeBarPreview = null; var r = window.__ttRemoteAccess || null; window.__ttRemoteAccess = null; var rq = window.__ttRequestQueue || []; window.__ttRequestQueue = []; return JSON.stringify({ logs: q, syslog: s, homeBar: h, remote: r, requests: rq }); })()',
             returnByValue: true
         }).then(result => {
             consecutiveFailures = 0;
@@ -223,6 +258,9 @@ function pollLogQueue(client, relayLog) {
                 for (const item of (Array.isArray(drained) ? [] : (drained.syslog || []))) {
                     _relaySyslog(item.frame, item.host, item.port, reportSyslogProblem);
                 }
+            }
+            for (const request of (Array.isArray(drained) ? [] : (drained.requests || []))) {
+                serveBridgeRequest(client, request);
             }
         }).catch(() => {
             consecutiveFailures++;

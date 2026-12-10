@@ -145,6 +145,7 @@ options are described in the row rather than listed separately.
 | Library Tabs Buttons to Hide **(fork)** | Hides individual Library tabs (Music, Movies & Shows, Podcasts, My Videos, History, Watch Later, Playlists) |
 | Sort Subscriptions Alphabetically | Alphabetical instead of YouTube's own ordering |
 | Stop Bixby Interrupting Voice Search **(fork)** | Pressing the microphone button starts Bixby and YouTube’s own speech recognition at the same time, and Bixby’s "not understood" dismisses the YouTube result. This swallows the key for Bixby while a search is on screen; the mic button works as normal everywhere else |
+| Transfer Settings **(fork)** | Copies your settings to or from another TV on the same network. The receiving TV lists only the settings that would actually change, each one something you can leave out, and keeps a one-step undo. Device-bound settings never travel. See "Transferring settings between TVs" below |
 | Who's Watching Menu | Control whether the profile picker appears, including on app exit, and whether it stays permanently enabled |
 | "Are you still watching?" prompt | Toggle YouTube's idle-playback interruption |
 | Show Guest Sign In Reminder | Toggle the prompt asking a signed-out viewer to sign in |
@@ -266,6 +267,45 @@ matching is case-insensitive.
 Every removal is logged under `filters.keywordHidden` (log category
 **filters**) with the keyword and the title, so a keyword catching more than
 you meant is easy to spot.
+
+# Transferring settings between TVs
+
+Under Settings → Transfer Settings. On the TV you are copying **from**,
+open *Export*; on the other, open *Import*. The importing TV searches the
+network, you pick the TV, and it then shows **only the settings that differ**
+— each one a row you can untick:
+
+```
+What Would Change — 3 of your settings differ from Living room
+
+  Video types
+  [x] Enable Shorts             Off  →  On
+  Clock
+  [x] Enable Clock              Off  →  On
+  [ ] Show Seconds on Clock     Off  →  On
+
+  [ Import 2 settings ]   [ Deselect all ]
+```
+
+Two TVs that already match say so rather than showing an empty list. Nothing
+is written until you confirm, and **Undo Last Import** puts back whatever the
+last one changed.
+
+What does not travel: anything tied to the machine rather than chosen — the
+spoofed viewport resolution (two TVs with different panels want different
+answers), the syslog address, Remote Access (it opens a page on that TV's
+network, so it is switched on per TV), and state such as the caption
+backups. A setting with no row in the settings menu cannot be transferred at
+all: if a value cannot be named and shown on screen, it is not something to
+copy between TVs.
+
+Sharing is held in memory only, never written to disk, and the route answers
+nothing unless sharing is on. It starts when you open *Export* and ends when
+you pick *Stop sharing* there, or after 10 minutes.
+
+Works in standalone mode on both its paths, and in TizenBrew mode in a plain
+HTTP context. In TizenBrew over HTTPS the page cannot reach any local server
+in either direction, and the screen says so rather than hanging.
 
 # Tampermonkey local debugging helpers (Windows + Chrome)
 
