@@ -416,6 +416,7 @@
                     "hideMusicShelf": "Hide the Music Row",
                     "hideSurveys": "Hide Feedback Surveys",
                     "hidePremiumShelves": "Hide YouTube Premium Shelves",
+                    "hidePageAlerts": "Hide YouTube Notice Banners",
                     "sortSidebarContents": {
                         "title": "Sort Sidebar Contents",
                         "subtitle": "Change the order of the entries in the sidebar",

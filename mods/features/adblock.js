@@ -45,6 +45,7 @@ import { filterMusicShelves } from './musicShelfHider.js';
 import { filterSurveyShelves } from './surveyHider.js';
 import { filterPremiumShelves } from './premiumShelfHider.js';
 import { logPageAlerts } from './pageAlertLog.js';
+import { filterPageAlerts } from './pageAlertHider.js';
 import { hideRelatedVideos } from './relatedVideosHider.js';
 import { dedupeShelves } from './duplicateVideoHider.js';
 import { noteVideoLength } from './playbackProgress.js';
@@ -1587,6 +1588,7 @@ function processShelves(shelves, shouldAddPreviews = true, pageHint = null) {
   filterSurveyShelves(shelves, activePage);
   filterPremiumShelves(shelves, activePage);
   logPageAlerts(shelves, activePage);
+  filterPageAlerts(shelves, activePage);
   for (let i = shelves.length - 1; i >= 0; i--) {
     try {
       const shelve = shelves[i];
