@@ -666,6 +666,11 @@ export default function modernUI(update, parameters) {
                             value: 'hidePremiumShelves'
                         },
                         {
+                            name: t('settings.options.uiSettings.options.hidePageAlerts'),
+                            icon: null,
+                            value: 'hidePageAlerts'
+                        },
+                        {
                             name: t('settings.options.uiSettings.options.hiddenPlaylists.title'),
                             icon: 'VISIBILITY_OFF',
                             value: null,

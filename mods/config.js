@@ -183,6 +183,7 @@ const defaultConfig = {
   hideMusicShelf: false,
   hideSurveys: false,
   hidePremiumShelves: false,
+  hidePageAlerts: true,
   enableJumpToPercentage: false,
   hideRelatedVideosPlayer: false,
   spoofViewport: 'disabled',
