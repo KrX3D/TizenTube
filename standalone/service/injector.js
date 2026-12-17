@@ -53,6 +53,45 @@ const RETRY_DELAY_MS = 750;
 let _debugShellSilent = false;
 const KILL_ANSWER_WAIT_MS = 3000;
 
+// 'CLSE' as adbhost's packets carry it. A number, because Buffer.from(string)
+// does not work on the Node 4.4.3 that Tizen 5.5 runs services on.
+const ADB_CLSE = 0x45534c43;
+const ADB_FORCE_CLOSE_MS = 500;
+// How long to wait for the rest of a port number that ends the reply so far.
+const PORT_SETTLE_MS = 200;
+
+// Releases the TV's debug daemon (SDB). It serves one client at a time, so a
+// session left half open locks out every other one (TizenBrew Installer, a
+// second launch). adbhost never closes its shell streams, and end() alone
+// leaves the socket open until the daemon closes its side.
+// Port of reisxd/TizenTube#799.
+function closeAdbClient(client) {
+    if (client._ttClosed) return;
+    client._ttClosed = true;
+    const socket = client._stream;
+    try {
+        Object.keys(client._userStreams).forEach(id => {
+            const stream = client._userStreams[id];
+            if (socket.writable && stream.remoteId() > 0) client._writePacket(ADB_CLSE, stream.localId(), stream.remoteId());
+        });
+    } catch (e) { }
+    // The daemon may answer with a CLSE of its own for a stream adbhost has
+    // already dropped, which adbhost would throw on. Nothing matters any more.
+    client._onPacket = function () { };
+    const forceClose = setTimeout(() => socket.destroy(), ADB_FORCE_CLOSE_MS);
+    socket.once('close', () => clearTimeout(forceClose));
+    try { socket.end(); } catch (e) { }
+}
+
+// The inspector port in the daemon's answer to shell:0 debug, or 0. `complete`
+// is false while the number is the last thing received: more digits may follow.
+function parseDebugPort(reply) {
+    const match = /(?:port|debug[^:]*)\s*:\s*(\d{1,5})(?!\d)/i.exec(reply);
+    const port = match ? Number(match[1]) : 0;
+    if (port < 1 || port > 65535) return { port: 0, complete: false };
+    return { port: port, complete: match.index + match[0].length < reply.length };
+}
+
 // On this path the page is real https://youtube.com, so a page-initiated
 // fetch to http://localhost:8099 (logServer.js's normal standalone relay) is
 // cross-origin *and* HTTPS-page-to-HTTP-target — Cobalt blocks that as mixed
@@ -1242,35 +1281,52 @@ function startDebugger(args, relayLog, sessionId, attempt) {
         if (sessionId !== _activeSessionId) return false; // superseded while checking
         const client = adbhost.createConnection({ host: '127.0.0.1', port: 26101 });
 
+        // This attempt ends once: either with the inspector port (after which
+        // an error on the SDB socket no longer matters) or with one retry.
+        let attemptOver = false;
+        let connectTimeout = null;
+        let safetyTimeout = null;
+        const failAttempt = (reason) => {
+            if (attemptOver) return;
+            attemptOver = true;
+            clearTimeout(connectTimeout);
+            clearTimeout(safetyTimeout);
+            closeAdbClient(client);
+            retryOrGiveUp(sessionId, attempt, args, relayLog, reason);
+        };
+
         // No 'error' listener previously existed on this stream at all — in
         // Node, an EventEmitter that emits 'error' with zero listeners
         // throws, which can crash the whole service process uncaught. That
         // would explain a service that silently disappears mid-attempt with
         // no log line at all (relayLog itself needs the process alive).
         client._stream.on('error', (err) => {
-            if (sessionId !== _activeSessionId) return;
+            // Once closed by us, a missing answer is the safety net's to report.
+            if (sessionId !== _activeSessionId || attemptOver || client._ttClosed) return;
             if (typeof relayLog === 'function') {
                 relayLog({ ts: new Date().toISOString(), level: 'ERROR', context: 'Injector', message: `ADB stream error before shell command: ${err && err.stack || err}` });
             }
-            retryOrGiveUp(sessionId, attempt, args, relayLog, `ADB stream error: ${err && err.message || err}`);
+            failAttempt(`ADB stream error: ${err && err.message || err}`);
         });
 
         // 'connect' never firing at all (daemon busy/unreachable) was
         // previously an indefinite, silent hang — nothing else in this
         // function would ever run, and no timeout existed to notice.
-        const connectTimeout = setTimeout(() => {
-            if (sessionId !== _activeSessionId) return;
+        connectTimeout = setTimeout(() => {
+            if (sessionId !== _activeSessionId) {
+                closeAdbClient(client);
+                return;
+            }
             if (typeof relayLog === 'function') {
                 relayLog({ ts: new Date().toISOString(), level: 'ERROR', context: 'Injector', message: 'ADB stream never connected within 5s' });
             }
-            try { client._stream.end(); } catch (e) { }
-            retryOrGiveUp(sessionId, attempt, args, relayLog, 'ADB stream connect timeout');
+            failAttempt('ADB stream connect timeout');
         }, 5000);
 
         client._stream.on('connect', () => {
             clearTimeout(connectTimeout);
             if (sessionId !== _activeSessionId) {
-                try { client._stream.end(); } catch (e) { }
+                closeAdbClient(client);
                 return;
             }
             const packageId = tizen.application.getAppInfo().packageId;
@@ -1294,17 +1350,18 @@ function startDebugger(args, relayLog, sessionId, attempt) {
             const appId = `${packageId}.TizenTubeStandalone`;
             const launch = () => {
                 if (sessionId !== _activeSessionId) {
-                    try { client._stream.end(); } catch (e) { }
+                    closeAdbClient(client);
                     return;
                 }
+                if (attemptOver) return;
                 let shellAnswered = false;
-                const safetyTimeout = setTimeout(() => {
+                safetyTimeout = setTimeout(() => {
                     if (sessionId !== _activeSessionId) return;
                     if (!shellAnswered) _debugShellSilent = true;
                     if (typeof relayLog === 'function') {
                         relayLog({ ts: new Date().toISOString(), level: 'ERROR', context: 'Injector', message: `Safety-net timeout: ${shellAnswered ? 'no CDP connection' : 'no answer to shell:0 debug'} within 20s` });
                     }
-                    retryOrGiveUp(sessionId, attempt, args, relayLog, 'safety-net 20s timeout');
+                    failAttempt('safety-net 20s timeout');
                 }, 20000);
 
                 // Always end this ADB stream, whether or not the debug line
@@ -1314,13 +1371,7 @@ function startDebugger(args, relayLog, sessionId, attempt) {
                 // host connection never released is exactly the kind of leak
                 // that could starve later debug-session attempts, from this
                 // app or (if it's a shared, per-device resource) any other.
-                let streamEnded = false;
-                const endStreamOnce = () => {
-                    if (streamEnded) return;
-                    streamEnded = true;
-                    try { client._stream.end(); } catch (e) { }
-                };
-                const streamEndFallback = setTimeout(endStreamOnce, 5000);
+                const streamEndFallback = setTimeout(() => closeAdbClient(client), 5000);
 
                 noteProgress();
                 const shellCmd = client.createStream(`shell:0 debug ${appId}${isTizen3 ? ' 0' : ''}`);
@@ -1330,10 +1381,20 @@ function startDebugger(args, relayLog, sessionId, attempt) {
                     if (typeof relayLog === 'function') {
                         relayLog({ ts: new Date().toISOString(), level: 'ERROR', context: 'Injector', message: `shell:0 debug stream error: ${err && err.stack || err}` });
                     }
-                    clearTimeout(safetyTimeout);
-                    endStreamOnce();
-                    retryOrGiveUp(sessionId, attempt, args, relayLog, `shell stream error: ${err && err.message || err}`);
+                    failAttempt(`shell stream error: ${err && err.message || err}`);
                 });
+
+                let reply = '';
+                let portSettle = null;
+                const usePort = (port) => {
+                    if (attemptOver || sessionId !== _activeSessionId) return;
+                    attemptOver = true;
+                    clearTimeout(safetyTimeout);
+                    clearTimeout(streamEndFallback);
+                    try { if (_portStore) _portStore.write({ host: res.ip, port: port }); } catch (e) { }
+                    connectToDebugger(res.ip, port, args, relayLog, sessionId, attempt);
+                    setTimeout(() => closeAdbClient(client), 1000);
+                };
                 shellCmd.on('data', (data) => {
                     noteProgress();
                     shellAnswered = true;
@@ -1347,14 +1408,14 @@ function startDebugger(args, relayLog, sessionId, attempt) {
                     if (typeof relayLog === 'function') {
                         relayLog({ ts: new Date().toISOString(), level: 'INFO', context: 'Injector', message: `shell:0 debug raw response: ${JSON.stringify(dataString.slice(0, 500))}` });
                     }
-                    if (dataString.includes('debug')) {
-                        const port = Number(dataString.substr(dataString.indexOf(':') + 1, 6).replace(' ', ''));
-                        try { if (_portStore && port) _portStore.write({ host: res.ip, port: port }); } catch (e) { }
-                        clearTimeout(safetyTimeout);
-                        connectToDebugger(res.ip, port, args, relayLog, sessionId, attempt);
-                        clearTimeout(streamEndFallback);
-                        setTimeout(endStreamOnce, 1000);
-                    }
+                    // The answer can arrive in pieces, so the port is read from
+                    // everything received so far.
+                    reply = (reply + dataString).slice(-4096);
+                    clearTimeout(portSettle);
+                    const found = parseDebugPort(reply);
+                    if (!found.port) return;
+                    if (found.complete) usePort(found.port);
+                    else portSettle = setTimeout(() => usePort(found.port), PORT_SETTLE_MS);
                 });
             };
 

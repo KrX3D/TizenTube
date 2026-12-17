@@ -226,6 +226,11 @@ whether Tizen debugging (SDB) is reachable:
   technique TizenBrew itself uses (hook `Runtime.executionContextCreated`,
   evaluate the userscript before the page's own scripts run, then
   navigate). The standalone app exits once the injected session takes over.
+  The debug daemon (SDB) serves one client at a time, so `injector.js`
+  releases it on every exit path through `closeAdbClient()` (CLSE, `end()`,
+  forced close after 500 ms; port of upstream #799), never a bare `end()`.
+  An error on that socket after the port was read must not count as a failed
+  launch: a retry relaunches the app over the running one.
 - **If no:** falls back to navigating its own webview to
   `http://localhost:8099/tv`. The local Express proxy fetches the real
   `youtube.com/tv`, rewrites resource URLs so everything routes back
