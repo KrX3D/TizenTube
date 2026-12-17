@@ -118,6 +118,8 @@ const defaultConfig = {
   enableInternalsCheck: true,
   // Remember search queries for Settings > Navigation > Recent Searches (recentSearches.js)
   enableRecentSearches: true,
+  // Last duration picked in Settings > Playback > Stop timer (stopTimer.js)
+  stopTimerMinutes: 30,
   // Standalone app only: TizenTube's row on the TV home bar (Smart Hub
   // Preview, TVs up to 2021). Counts per section; 0 leaves a section out.
   homeBarPreviewEnabled: true,

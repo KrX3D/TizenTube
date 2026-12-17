@@ -66,7 +66,7 @@ const PREFIX_CATEGORY = {
 
   dearrow: 'thumbs', thumbs: 'thumbs',
 
-  resume: 'player', screenOff: 'player', playerRequest: 'player',
+  resume: 'player', screenOff: 'player', stopTimer: 'player', playerRequest: 'player',
   // The startup account selector, which is navigation rather than playback.
   whosWatching: 'nav',
   captionStyle: 'player', player: 'player',

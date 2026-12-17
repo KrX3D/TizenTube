@@ -53,3 +53,4 @@ import "./features/internalsCheck.js";
 import "./features/remoteAccess.js";
 import "./features/dnsNotice.js";
 import "./features/recentSearches.js";
+import "./features/stopTimer.js";
