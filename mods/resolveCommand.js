@@ -28,6 +28,7 @@ import {
 import { lockupVideoId } from './utils/lockupViewModel.js';
 import { appendFileOnlyLog } from './utils/log.js';
 import { showRecentSearches, clearRecentSearches } from './features/recentSearches.js';
+import { showStopTimer } from './features/stopTimer.js';
 import { t } from 'i18next';
 
 
@@ -503,6 +504,9 @@ function customAction(action, parameters) {
             }, () => showToast('TizenTube', t('toasts.markWatchedFailed')));
             break;
         }
+        case 'SHOW_STOP_TIMER':
+            showStopTimer();
+            break;
         case 'SHOW_RECENT_SEARCHES':
             showRecentSearches();
             break;

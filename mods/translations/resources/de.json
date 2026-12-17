@@ -1,4 +1,20 @@
 {
+    "stopTimer": {
+        "title": "Stopp-Timer",
+        "off": "Aus",
+        "running": "Stoppt um {{time}}",
+        "now": "Jetzt",
+        "stopsAt": "Stoppt um",
+        "minutes": "{{minutes}} Min.",
+        "hours": "{{hours}}:{{minutes}} Std.",
+        "hint": "Hoch und runter ändern die Zeit um 10 Minuten",
+        "start": "Starten",
+        "turnOff": "Ausschalten",
+        "ended": "Die Zeit ist um",
+        "endedText": "Dein Stopp-Timer hat die Wiedergabe angehalten.",
+        "keepWatching": "Weiterschauen",
+        "leave": "YouTube verlassen"
+    },
     "recentSearches": {
         "title": "Letzte Suchen",
         "subtitle": "Wähle eine aus, um erneut zu suchen",

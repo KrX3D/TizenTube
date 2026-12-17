@@ -1,4 +1,20 @@
 {
+    "stopTimer": {
+        "title": "Stop Timer",
+        "off": "Off",
+        "running": "Stops at {{time}}",
+        "now": "Now",
+        "stopsAt": "Stops at",
+        "minutes": "{{minutes}} min",
+        "hours": "{{hours}}:{{minutes}} h",
+        "hint": "Up and down change the time by 10 minutes",
+        "start": "Start",
+        "turnOff": "Turn off",
+        "ended": "Time is up",
+        "endedText": "Your stop timer has paused playback.",
+        "keepWatching": "Keep watching",
+        "leave": "Leave YouTube"
+    },
     "recentSearches": {
         "title": "Recent Searches",
         "subtitle": "Select one to search again",

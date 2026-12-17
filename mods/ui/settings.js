@@ -5,6 +5,7 @@ import { t } from 'i18next';
 import resolveCommand from '../resolveCommand.js';
 import { getStandaloneVersion, moduleVersion } from '../version.js';
 import { remoteAccessSubtitle } from '../features/remoteAccess.js';
+import { stopTimerSubtitle } from '../features/stopTimer.js';
 
 const qrcodes = {};
 
@@ -179,6 +180,17 @@ export default function modernUI(update, parameters) {
             menuId: 'tt-group-playback',
             menuHeader: t('settings.options.groups.playback'),
             options: [
+                {
+                    name: t('stopTimer.title'),
+                    subtitle: stopTimerSubtitle,
+                    icon: 'TIMER',
+                    value: null,
+                    action: {
+                        customAction: {
+                            action: 'SHOW_STOP_TIMER'
+                        }
+                    }
+                },
                 {
                     name: t('settings.options.groups.playbackQuality'),
                     icon: 'VIDEO_QUALITY',
