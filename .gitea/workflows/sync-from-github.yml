@@ -49,6 +49,11 @@ jobs:
           SOURCE: https://github.com/KrX3D/TizenTube.git
           SYNC_BRANCH: github-sync
           BASE_BRANCH: main
+          # Branches that live only on this mirror on purpose, space-separated.
+          # Every other branch missing from GitHub is deleted here each run, so
+          # a branch created on the mirror alone must be listed. BASE_BRANCH
+          # and SYNC_BRANCH are always kept.
+          KEEP_BRANCHES: test/cobalt-upstream original
         run: |
           set -eu
 
@@ -69,8 +74,8 @@ jobs:
           PUSH_URL="$SCHEME://$TOKEN@$HOSTPART/$REPO.git"
           API="$SCHEME://$HOSTPART/api/v1/repos/$REPO"
 
-          # Only the base branch: this mirror carries 154 branches and cloning
-          # all of them to compare one would cost minutes per run.
+          # Only the base branch: cloning every branch to compare one would
+          # cost time per run for nothing.
           git clone --quiet --single-branch --branch "$BASE_BRANCH" "$PUSH_URL" work
           cd work
           git config user.name "Gitea Actions"
@@ -80,6 +85,28 @@ jobs:
           git fetch --quiet --tags github "$BASE_BRANCH"
           TIP=$(git rev-parse "github/$BASE_BRANCH")
           echo "GitHub $BASE_BRANCH is at $TIP"
+
+          # Remove branches deleted on GitHub. Runs before the "nothing to do"
+          # exit below, so it happens even when main has not moved. Only branch
+          # names are listed here, nothing is fetched.
+          git ls-remote --heads github | sed 's#.*refs/heads/##' | sort > /tmp/github-heads
+          git ls-remote --heads origin | sed 's#.*refs/heads/##' | sort > /tmp/mirror-heads
+          # A failed or empty listing would read as "everything was deleted on
+          # GitHub", so prune only when the base branch is in it.
+          if ! grep -qx "$BASE_BRANCH" /tmp/github-heads; then
+            echo "GitHub's branch list is empty or lacks $BASE_BRANCH; not pruning."
+          else
+            for BRANCH in $(comm -13 /tmp/github-heads /tmp/mirror-heads); do
+              case " $BASE_BRANCH $SYNC_BRANCH $KEEP_BRANCHES " in
+                *" $BRANCH "*) echo "Keeping $BRANCH (not on GitHub, kept on purpose)"; continue ;;
+              esac
+              if git push --quiet "$PUSH_URL" --delete "$BRANCH"; then
+                echo "Deleted $BRANCH (gone from GitHub)"
+              else
+                echo "Could not delete $BRANCH, continuing"
+              fi
+            done
+          fi
 
           # Already contained: nothing changed since the last merge, so there is
           # nothing to open a pull request about.
