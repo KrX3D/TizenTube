@@ -333,6 +333,19 @@ What is still open (as of 2026-11-19):
   cleared it. `injector.js` now sends `shell:0 kill <appId>` before the next
   launch after a silent one (`_debugShellSilent`). Untested on a stuck TV:
   look for `shell:0 kill raw response` in the log next time.
+- **newDocProbe test (2026-12-19), logging only.** `injector.js` now calls
+  `Page.enable` and registers a tiny script with
+  `Page.addScriptToEvaluateOnNewDocument` (first launch before navigating, and
+  in `reattach()`), then logs `newDocProbe.pageEnabled` / `.registered` /
+  `.failed` and, per page context, `newDocProbe.seen` (`beforeInject` /
+  `afterInject`, `ageMs`). Purpose: find out whether the mod itself could be
+  registered that way, so it is in place before YouTube's first response
+  after a wake reload and `missedFirstResponse.js` is no longer needed. The
+  method exists in M63 (5.5 TV) and M85 (6.5) and runs only while the Page
+  domain is enabled; `setBypassCSP` does not exist in M63, which is why the
+  5.5 TV refuses it. Read the result in `/logs/syslog-SMART-TV-LINUX-Tizen-*.log`
+  and `syslog-TizenTube.log`, then either build the real change or remove the
+  probe.
 - **Q-Symphony 5.1 audio** is a deferred feature, see the end of this
   section.
 

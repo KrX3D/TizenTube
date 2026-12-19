@@ -320,6 +320,47 @@ function injectionPrelude() {
     return `window.__ttStandalone = true;\nwindow.__tizenTubeStandaloneVersion = ${JSON.stringify(standaloneVersion)};\nwindow.__ttLaunchAction = null;\n`;
 }
 
+// Test only, changes nothing for the user: does the TV's CDP run a script
+// registered with Page.addScriptToEvaluateOnNewDocument before the page's own
+// code? If so, the mod could be registered the same way and be in place before
+// YouTube's first response after a wake reload (missedFirstResponse.js).
+// Chromium (M63 on the 5.5 TV, M85 on 6.5) only runs such scripts while the
+// Page domain is enabled. Each step logs on its own and never throws.
+const NEW_DOC_PROBE_SOURCE = 'try { if (window.top === window && !window.__ttNewDocProbe) window.__ttNewDocProbe = Date.now(); } catch (e) { }';
+function registerNewDocProbe(client, log) {
+    if (!client.Page || typeof client.Page.enable !== 'function') {
+        log('WARN', 'newDocProbe.failed {"step":"enable","msg":"no Page domain"}');
+        return Promise.resolve();
+    }
+    return client.Page.enable().then(() => {
+        log('INFO', 'newDocProbe.pageEnabled');
+        return client.Page.addScriptToEvaluateOnNewDocument({ source: NEW_DOC_PROBE_SOURCE }).then((r) => {
+            log('INFO', 'newDocProbe.registered ' + JSON.stringify({ identifier: r && r.identifier }));
+        }, (e) => {
+            log('WARN', 'newDocProbe.failed ' + JSON.stringify({ step: 'add', msg: String(e && e.message || e) }));
+        });
+    }, (e) => {
+        log('WARN', 'newDocProbe.failed ' + JSON.stringify({ step: 'enable', msg: String(e && e.message || e) }));
+    }).catch(() => { });
+}
+// Reads the probe stamp in a context. `phase` is 'beforeInject' or
+// 'afterInject'; ageMs is how long ago the probe ran, by the page's clock.
+function readNewDocProbe(client, contextId, phase, log) {
+    try {
+        client.Runtime.evaluate({
+            expression: 'JSON.stringify({ probe: window.__ttNewDocProbe || null, now: Date.now(), mod: window.__ttStandalone === true })',
+            contextId,
+            returnByValue: true,
+        }).then((r) => {
+            let v = {};
+            try { v = JSON.parse(r && r.result && r.result.value) || {}; } catch (e) { }
+            log('INFO', 'newDocProbe.seen ' + JSON.stringify({ contextId, phase, probe: v.probe || null, ageMs: v.probe ? v.now - v.probe : null, mod: !!v.mod }));
+        }, (e) => {
+            log('WARN', 'newDocProbe.readFailed ' + JSON.stringify({ contextId, phase, msg: String(e && e.message || e) }));
+        });
+    } catch (e) { }
+}
+
 function reattach(host, port, relayLog, sessionId, getModFile, tries) {
     const log = (level, message) => {
         if (typeof relayLog === 'function') relayLog({ ts: new Date().toISOString(), level, context: 'Injector', message });
@@ -365,6 +406,7 @@ function reattach(host, port, relayLog, sessionId, getModFile, tries) {
                     const auxData = (m.context && m.context.auxData) || {};
                     if (auxData.isDefault === false) return;
                     const contextId = m.context.id;
+                    readNewDocProbe(client, contextId, 'beforeInject', log);
                     client.Runtime.evaluate({ expression: 'window.__ttStandalone === true', contextId, returnByValue: true }).then(r => {
                         if (r && r.result && r.result.value === true) {
                             startPoll();
@@ -372,11 +414,13 @@ function reattach(host, port, relayLog, sessionId, getModFile, tries) {
                         }
                         return getModFile().then(modFile => client.Runtime.evaluate({ expression: injectionPrelude() + modFile, contextId })).then(() => {
                             log('INFO', 'Injection after reconnect succeeded for contextId=' + contextId);
+                            readNewDocProbe(client, contextId, 'afterInject', log);
                             startPoll();
                         });
                     }).catch(e => log('WARN', 'Injection after reconnect failed for contextId=' + contextId + ': ' + (e && e.message || e)));
                 });
                 client.Runtime.enable().catch(() => { });
+                registerNewDocProbe(client, log);
             });
             if (emitter && typeof emitter.on === 'function') emitter.on('error', again);
         }).catch(again);
@@ -612,13 +656,14 @@ function connectToDebugger(host, port, args, relayLog, sessionId, attempt, probe
             }
 
             client.Runtime.enable();
-            // Page.enable() deliberately NOT called — nothing here listens
-            // for any Page.* events, and Page.navigate()/setBypassCSP() are
-            // commands that don't require the domain enabled to issue.
-            // TizenBrew's own debugger.js (same CDP-injection job, doesn't
-            // hang after long sessions) never enables it either. Enabling a
-            // domain you don't need means CDP tracks its events for the
-            // entire session for nothing.
+            // Page.enable() used to be deliberately left out: nothing here
+            // listens for Page.* events, and Page.navigate() does not need it.
+            // It is now called by registerNewDocProbe (before navigating),
+            // only because Page.addScriptToEvaluateOnNewDocument scripts do
+            // not run while the Page domain is disabled. Test only.
+            const probeLog = (level, message) => {
+                if (typeof relayLog === 'function') relayLog({ ts: new Date().toISOString(), level, context: 'Injector', message });
+            };
 
             client.on('disconnect', () => {
                 if (!injected) {
@@ -899,6 +944,7 @@ function connectToDebugger(host, port, args, relayLog, sessionId, attempt, probe
                 // the safety net as "CDP disconnected before injection
                 // succeeded" and relaunched the app, ten times over.
                 if (auxData.isDefault === false) return;
+                readNewDocProbe(client, m.context.id, 'beforeInject', probeLog);
                 currentModFile().then(modFile => {
                     // Marker so the userscript can tell it's running under this
                     // standalone app even though this path loads real youtube.com
@@ -911,6 +957,7 @@ function connectToDebugger(host, port, args, relayLog, sessionId, attempt, probe
                     try { launchAction = _homeBarHooks && typeof _homeBarHooks.launchAction === 'function' ? _homeBarHooks.launchAction() : null; } catch (e) { }
                     return client.Runtime.evaluate({ expression: `window.__ttStandalone = true;\nwindow.__tizenTubeStandaloneVersion = ${JSON.stringify(standaloneVersion)};\nwindow.__ttLaunchAction = ${JSON.stringify(launchAction)};\n` + modFile, contextId: m.context.id });
                 }).then(() => {
+                    readNewDocProbe(client, m.context.id, 'afterInject', probeLog);
                     injected = true;
                     // Exempts this session from the stale guard: once injected it
                     // legitimately sits idle for as long as the user watches.
@@ -977,7 +1024,13 @@ function connectToDebugger(host, port, args, relayLog, sessionId, attempt, probe
 
             // Wait for the cleanup attempts above so the clear actually takes
             // effect before this navigation, rather than racing it.
-            preNavigateCleanup.then(() => {
+            // newDocProbe test: registered before navigating, so the probe can
+            // run in the page this navigation creates. Capped at 2 s so a TV
+            // that never answers cannot hold the launch up.
+            preNavigateCleanup.then(() => new Promise((resolve) => {
+                setTimeout(resolve, 2000);
+                registerNewDocProbe(client, probeLog).then(resolve);
+            })).then(() => {
                 return client.Page.navigate({ url: `https://youtube.com/tv?additionalDataUrl=http%3A%2F%2Flocalhost%3A8085%2Fdial%2Fapps%2FYouTube${args ? `&${args}` : ''}` });
             }).then(() => {
                 navigated = true;
