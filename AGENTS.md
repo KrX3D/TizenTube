@@ -112,6 +112,7 @@ standalone/                  # standalone installable app — see "Standalone mo
     i18n-check.yml              # PRs: en/de key + placeholder parity, keys used in mods/ must exist
     runtime-syntax-check.yml    # PRs: built bundles must parse on Node 4.4.3 (service) / Chrome 47 (userscript)
     claude.yml
+  dependabot.yml                # security updates only; ignores majors the TV Node runtimes can't run
   assets/
     profiles.xml                 # Tizen Studio signing profile for standalone (see Known issues)
 
