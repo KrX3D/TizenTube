@@ -1,0 +1,34 @@
+# Dependabot here is for security updates only (enabled in the repo settings).
+# open-pull-requests-limit: 0 turns off version-update PRs; the entries exist so
+# the ignore rules below also apply to security updates.
+#
+# The service bundles run on the TVs' own Node: 4.4.3 (Tizen 5.5) and
+# 12.16.3 (Tizen 6.5). These majors are the newest that still run there, so
+# Dependabot must never offer anything past them. Lift a rule only after the
+# runtime-syntax-check passes and both TVs were tested.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /standalone/service
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    ignore:
+      - dependency-name: express
+        versions: [">=5.0.0"]
+      - dependency-name: node-fetch
+        versions: [">=3.0.0"]
+      - dependency-name: chrome-remote-interface
+        versions: [">0.25.7"]
+      # pulled in by chrome-remote-interface 0.25.x (ws 3.3.x)
+      - dependency-name: ws
+        versions: [">=4.0.0"]
+
+  - package-ecosystem: npm
+    directory: /service
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    ignore:
+      - dependency-name: express
+        versions: [">=5.0.0"]
