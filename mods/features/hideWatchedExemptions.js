@@ -84,7 +84,7 @@ export function normalisePlaylistId(value) {
  * an entry that could never match anything and shown the toggle on a page it
  * does not belong on. Caught by the tile test, which runs on that page.
  *
- * Same rule as adblock.js's browseTileInfo applies to a tile: VL-prefixed, or
+ * Same rule as tileLongPress.js's browseTileInfo applies to a tile: VL-prefixed, or
  * Watch Later and Liked, which appear bare.
  */
 export function currentPlaylistId() {

@@ -43,7 +43,7 @@ import { appendFileOnlyLog } from '../utils/log.js';
  */
 
 // Bound before adblock.js patches JSON.parse. This module is imported from the
-// top of adblock.js, so the originals are still in place when it runs, and our
+// top of adblock.js (through deArrow.js), so the originals are still in place when it runs, and our
 // own stored blob has no business going through YouTube's filters.
 const _parse = JSON.parse.bind(JSON);
 const _stringify = JSON.stringify.bind(JSON);
