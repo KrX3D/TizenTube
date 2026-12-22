@@ -690,6 +690,19 @@ function filterPlaylistRendererContents(playlistRenderer, pageName, label = 'pla
   appendFileOnlyLog(`${label}.result`, { pageName, hasContinuation, before, after: playlistRenderer.contents.length });
 }
 
+// A page that swaps its whole content for a grid, called from both response
+// paths. The library's playlist page does this right after opening, so without
+// it those tiles had no long-press menu, DeArrow title or HQ thumbnail.
+function processSurfaceGridContinuation(payload, detectedPage, path) {
+  const grid = payload?.continuationContents?.tvSurfaceContentContinuation?.content?.gridRenderer;
+  if (!Array.isArray(grid?.items)) return;
+  grid.items = runTileFilters(grid.items, 'grid', detectedPage);
+  deArrowify(grid.items);
+  hqify(grid.items);
+  addLongPress(grid.items);
+  normalizeGridRenderer(grid, path);
+}
+
 // onResponseReceivedActions, called from both response paths.
 //
 // Reported: the masthead/banner ad on Home reappears after starting a video
@@ -816,6 +829,7 @@ function processResponsePayload(payload, detectedPage) {
     processShelves(tvSlc.contents, true, detectedPage);
     timeFilter('shelves', () => consolidateShelves(tvSlc.contents, 'arrayPayload.continuation.tvSurface.sectionList', detectedPage, !!tvSlc.continuations, filterShortsFromItems));
   }
+  processSurfaceGridContinuation(payload, detectedPage, 'arrayPayload.continuation.tvSurface.grid');
   if (payload?.continuationContents?.horizontalListContinuation?.items) {
     const continuation = payload.continuationContents.horizontalListContinuation;
     deArrowify(continuation.items);
@@ -1336,6 +1350,7 @@ JSON.parse = function () {
       processShelves(tvSlc.contents, false, detectedPage);
       timeFilter('shelves', () => consolidateShelves(tvSlc.contents, 'continuation.tvSurface.sectionList', detectedPage, !!tvSlc.continuations, filterShortsFromItems));
     }
+    processSurfaceGridContinuation(r, detectedPage, 'continuation.tvSurface.grid');
 
     if (r?.continuationContents?.pivotContinuation?.contents) {
       const contPivot = r.continuationContents.pivotContinuation;
