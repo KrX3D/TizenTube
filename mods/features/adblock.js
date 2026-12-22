@@ -700,6 +700,48 @@ function filterPlaylistRendererContents(playlistRenderer, pageName, label = 'pla
   appendFileOnlyLog(`${label}.result`, { pageName, hasContinuation, before, after: playlistRenderer.contents.length });
 }
 
+// onResponseReceivedActions, called from both response paths.
+//
+// Reported: the masthead/banner ad on Home reappears after starting a video
+// from Home and returning once it ends. That return path does not deliver a
+// fresh contents.sectionListRenderer or a continuationContents.* shape, so
+// none of the contents branches see it; YouTube pushes the refreshed shelves
+// through action wrappers instead. Whatever arrives there therefore skipped
+// every ad filter, which fits an ad that is stripped on first load and back
+// after a round trip through the player.
+//
+// Route those items through the same processShelves used everywhere else,
+// so the top-level adSlotRenderer strip and the shelf filters apply.
+const _loggedActionKeySets = new Set();
+
+function processReceivedActions(payload, detectedPage) {
+  const orra = payload?.onResponseReceivedActions || payload?.onResponseReceivedCommands;
+  if (Array.isArray(orra)) {
+    for (const action of orra) {
+      const items = action?.appendContinuationItemsAction?.continuationItems
+        || action?.reloadContinuationItemsCommand?.continuationItems
+        || action?.replaceEnclosingAction?.item?.sectionListRenderer?.contents
+        || null;
+      if (!Array.isArray(items) || !items.length) {
+        // Once per distinct shape: Home responses carry actions of kinds not
+        // handled here, and the log is how to tell which.
+        const keySet = Object.keys(action || {}).sort().join(',');
+        if (!_loggedActionKeySets.has(keySet)) {
+          _loggedActionKeySets.add(keySet);
+          appendFileOnlyLog('adblock.receivedActions.unhandled', { detectedPage, keys: Object.keys(action || {}) });
+        }
+        continue;
+      }
+      appendFileOnlyLog('adblock.onResponseReceivedActions', {
+        detectedPage,
+        keys: Object.keys(action || {}),
+        items: items.length,
+      });
+      processShelves(items, true, detectedPage);
+    }
+  }
+}
+
 // ===== processResponsePayload (array-root responses) =====
 
 function processResponsePayload(payload, detectedPage) {
@@ -769,34 +811,7 @@ function processResponsePayload(payload, detectedPage) {
     addLongPress(grid.items);
     normalizeGridRenderer(grid, 'arrayPayload.contents.tvBrowseRenderer.grid');
   }
-  // onResponseReceivedActions — previously handled nowhere in this file.
-  //
-  // Reported: the masthead/banner ad on Home reappears after starting a video
-  // from Home and returning once it ends. That return path does not deliver a
-  // fresh contents.sectionListRenderer or a continuationContents.* shape, so
-  // none of the branches above see it; YouTube pushes the refreshed shelves
-  // through action wrappers instead. Whatever arrives there therefore skipped
-  // every ad filter, which fits an ad that is stripped on first load and back
-  // after a round trip through the player.
-  //
-  // Route those items through the same processShelves used everywhere else,
-  // so the top-level adSlotRenderer strip and the shelf filters apply.
-  const orra = payload?.onResponseReceivedActions || payload?.onResponseReceivedCommands;
-  if (Array.isArray(orra)) {
-    for (const action of orra) {
-      const items = action?.appendContinuationItemsAction?.continuationItems
-        || action?.reloadContinuationItemsCommand?.continuationItems
-        || action?.replaceEnclosingAction?.item?.sectionListRenderer?.contents
-        || null;
-      if (!Array.isArray(items) || !items.length) continue;
-      appendFileOnlyLog('adblock.onResponseReceivedActions', {
-        detectedPage,
-        keys: Object.keys(action || {}),
-        items: items.length,
-      });
-      processShelves(items, true, detectedPage);
-    }
-  }
+  processReceivedActions(payload, detectedPage);
 
   if (payload?.continuationContents?.sectionListContinuation?.contents) {
     const slc = payload.continuationContents.sectionListContinuation;
@@ -1274,6 +1289,10 @@ JSON.parse = function () {
       processShelves(r.contents.sectionListRenderer.contents, true, detectedPage);
       timeFilter('shelves', () => consolidateShelves(r.contents.sectionListRenderer.contents, 'sectionList', detectedPage, !!r.contents.sectionListRenderer.continuations, filterShortsFromItems));
     }
+
+    // Below the watch branch on purpose: processShelves drops any non-shelf entry
+    // that mentions Shorts, which on watch could be a comment.
+    processReceivedActions(r, detectedPage);
 
     if (r?.contents?.tvBrowseRenderer?.content?.tvSurfaceContentRenderer?.content?.gridRenderer?.items) {
       const grid = r.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.gridRenderer;
