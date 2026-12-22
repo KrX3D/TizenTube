@@ -1267,7 +1267,7 @@ JSON.parse = function () {
       } catch (_) { }
     }
 
-    addChannelSidebarButton(r);
+    timeFilter('sidebarButton', () => addChannelSidebarButton(r));
     if (r?.contents?.tvBrowseRenderer?.content?.tvSurfaceContentRenderer?.content?.sectionListRenderer?.contents) {
       const tvBrowseMainSlr = r.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.sectionListRenderer;
       if (!signinReminderEnabled) tvBrowseMainSlr.contents = tvBrowseMainSlr.contents.filter(elm => !elm.feedNudgeRenderer);
@@ -1579,16 +1579,26 @@ setTimeout(() => clearInterval(_yttvPatchInterval), 15000);
 
 // ===== processShelves =====
 
+// Timed as a whole and in parts. On the 5.5 TV 91% of every slow parse
+// (Dec 9-21: 25.0 of 27.3 s over 181 lines) sat in the browse region, where
+// this runs on every page, while every filter timed so far added up to under
+// 9%. These timers say which part of it the rest is; off, each is one branch.
 function processShelves(shelves, shouldAddPreviews = true, pageHint = null) {
+  timeFilter('processShelves', () => processShelvesTimed(shelves, shouldAddPreviews, pageHint));
+}
+
+function processShelvesTimed(shelves, shouldAddPreviews, pageHint) {
   if (!Array.isArray(shelves)) return;
   const activePage = pageHint || window.__ttLastDetectedPage || detectCurrentPage();
-  filterHiddenSpecialPlaylistShelves(shelves);
-  filterChannelShelves(shelves, activePage);
-  filterMusicShelves(shelves, activePage);
-  filterSurveyShelves(shelves, activePage);
-  filterPremiumShelves(shelves, activePage);
-  logPageAlerts(shelves, activePage);
-  filterPageAlerts(shelves, activePage);
+  timeFilter('shelfFilters', () => {
+    filterHiddenSpecialPlaylistShelves(shelves);
+    filterChannelShelves(shelves, activePage);
+    filterMusicShelves(shelves, activePage);
+    filterSurveyShelves(shelves, activePage);
+    filterPremiumShelves(shelves, activePage);
+    logPageAlerts(shelves, activePage);
+    filterPageAlerts(shelves, activePage);
+  });
   for (let i = shelves.length - 1; i >= 0; i--) {
     try {
       const shelve = shelves[i];
@@ -1638,19 +1648,21 @@ function processShelves(shelves, shouldAddPreviews = true, pageHint = null) {
 
       let shelfItems = shelve?.shelfRenderer?.content?.horizontalListRenderer?.items;
       if (!Array.isArray(shelfItems)) continue;
-      shelfItems = filterHiddenSpecialPlaylistTiles(shelfItems);
-      shelfItems = filterBadgedVideos(shelfItems, activePage);
-      stripCountsFromItems(shelfItems, activePage);
-      shelfItems = filterByKeyword(shelfItems, activePage);
-      shelfItems = filterHiddenChannels(shelfItems, activePage);
+      shelfItems = timeFilter('tileFilters', () => {
+        let filtered = filterHiddenSpecialPlaylistTiles(shelfItems);
+        filtered = filterBadgedVideos(filtered, activePage);
+        stripCountsFromItems(filtered, activePage);
+        filtered = filterByKeyword(filtered, activePage);
+        return filterHiddenChannels(filtered, activePage);
+      });
       shelve.shelfRenderer.content.horizontalListRenderer.items = shelfItems;
-      deArrowify(shelfItems);
-      hqify(shelfItems);
-      addLongPress(shelfItems);
-      if (shouldAddPreviews) addPreviews(shelfItems);
+      timeFilter('dearrow', () => deArrowify(shelfItems));
+      timeFilter('hqify', () => hqify(shelfItems));
+      timeFilter('longPress', () => addLongPress(shelfItems));
+      if (shouldAddPreviews) timeFilter('previews', () => addPreviews(shelfItems));
       shelve.shelfRenderer.content.horizontalListRenderer._originalRowSize = shelfItems.length;
-      shelve.shelfRenderer.content.horizontalListRenderer.items = hideVideo(shelfItems, activePage);
-      normalizeHorizontalListRenderer(shelve.shelfRenderer.content.horizontalListRenderer, `shelf:${activePage}:${i}`);
+      shelve.shelfRenderer.content.horizontalListRenderer.items = timeFilter('hideVideo', () => hideVideo(shelfItems, activePage));
+      timeFilter('normalize', () => normalizeHorizontalListRenderer(shelve.shelfRenderer.content.horizontalListRenderer, `shelf:${activePage}:${i}`));
       if (!configRead('enableShorts')) {
         if (isShortsShelf(shelve)) { shelves.splice(i, 1); continue; }
         const base = shelve?.richSectionRenderer?.content || shelve;
@@ -1679,10 +1691,12 @@ function processShelves(shelves, shouldAddPreviews = true, pageHint = null) {
   }
   // Before the duplicate hider, which removes the very repetitions that
   // identify an aggregate row.
-  filterAggregateShelves(shelves, activePage);
-  // Last, so it sees shelves after every other filter — deduping earlier would
-  // let an ad or Shorts tile claim the "first occurrence" and hide the real one.
-  dedupeShelves(shelves, activePage);
+  timeFilter('aggregateDedupe', () => {
+    filterAggregateShelves(shelves, activePage);
+    // Last, so it sees shelves after every other filter — deduping earlier would
+    // let an ad or Shorts tile claim the "first occurrence" and hide the real one.
+    dedupeShelves(shelves, activePage);
+  });
 }
 
 // ===== addPreviews =====
