@@ -756,6 +756,8 @@ function processResponsePayload(payload, detectedPage) {
   if (payload?.contents?.tvBrowseRenderer?.content?.tvSurfaceContentRenderer?.content?.gridRenderer?.items) {
     const grid = payload.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.gridRenderer;
     grid.items = runTileFilters(grid.items, 'grid', detectedPage);
+    deArrowify(grid.items);
+    hqify(grid.items);
     addLongPress(grid.items);
     normalizeGridRenderer(grid, 'arrayPayload.contents.tvBrowseRenderer.grid');
   }
@@ -809,6 +811,8 @@ function processResponsePayload(payload, detectedPage) {
   }
   if (payload?.continuationContents?.gridContinuation?.items) {
     const gc = payload.continuationContents.gridContinuation;
+    deArrowify(gc.items);
+    hqify(gc.items);
     addLongPress(gc.items);
     gc.items = filterContinuationItems(gc.items, detectedPage, !!gc?.continuations, 'arrayPayload.gridContinuation');
     normalizeGridRenderer(gc, 'arrayPayload.continuation.grid');
@@ -1248,6 +1252,8 @@ JSON.parse = function () {
     if (r?.contents?.tvBrowseRenderer?.content?.tvSurfaceContentRenderer?.content?.gridRenderer?.items) {
       const grid = r.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.gridRenderer;
       const gridItems = runTileFilters(grid.items, 'grid', detectedPage);
+      deArrowify(gridItems);
+      hqify(gridItems);
       addLongPress(gridItems);
       grid.items = gridItems;
       normalizeGridRenderer(grid, 'contents.tvBrowseRenderer.grid');
@@ -1328,6 +1334,8 @@ JSON.parse = function () {
 
     if (r?.continuationContents?.gridContinuation?.items) {
       const gc = r.continuationContents.gridContinuation;
+      deArrowify(gc.items);
+      hqify(gc.items);
       addLongPress(gc.items);
       gc.items = filterContinuationItems(gc.items, detectedPage, !!gc?.continuations, 'gridContinuation');
       normalizeGridRenderer(gc, 'continuation.grid');
@@ -1391,6 +1399,8 @@ JSON.parse = function () {
             const tabGridItems = tab?.tabRenderer?.content?.tvSurfaceContentRenderer?.content?.gridRenderer?.items;
             if (Array.isArray(tabGridItems)) {
               const filteredTabGrid = runTileFilters(tabGridItems, 'grid', tabPage);
+              deArrowify(filteredTabGrid);
+              hqify(filteredTabGrid);
               addLongPress(filteredTabGrid);
               tab.tabRenderer.content.tvSurfaceContentRenderer.content.gridRenderer.items = filteredTabGrid;
               normalizeGridRenderer(tab.tabRenderer.content.tvSurfaceContentRenderer.content.gridRenderer, 'tab.grid');
