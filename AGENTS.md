@@ -120,6 +120,8 @@ standalone/                  # standalone installable app — see "Standalone mo
 scripts/tampermonkey/         # local Chrome-based dev/test loader — see README.md
 scripts/i18n-check/           # CI-only en/de translation check (run by i18n-check.yml; also runnable locally)
 scripts/runtime-syntax-check/ # CI-only: compiles built bundles in old V8 (run by runtime-syntax-check.yml)
+scripts/runtime-start-check/  # CI-only: starts the built standalone service on Node 4.4.3 / 12.16.3 with a
+                                # faked tizen object and asks 8098 /api/status (run by runtime-syntax-check.yml)
 scripts/npm-cleanup/          # local `npm unpublish` of old versions, with a 2FA code — the publish
                                 # workflow attempts removal too, but npm refuses it from any token it
                                 # still issues, so this is the only path that works
@@ -295,8 +297,15 @@ build step builds top-level `service/` first because
   binaries from nodejs.org: Node 4.4.3 for `dist/service.js` and
   `standalone/service/dist/*` (Tizen 5.5's service runtime), Node 5.12 with
   `--harmony_rest_parameters` (≈ Chrome 47's V8) for `dist/userScript.js`.
-  `--nolazy` so errors inside function bodies count too. Syntax only — a
-  missing runtime API is not caught. A failure prints the line, column and a
+  `--nolazy` so errors inside function bodies count too. Then it starts the
+  standalone service bundle on Node 4.4.3 and 12.16.3
+  (`scripts/runtime-start-check/start-service.js`: fake install path under
+  `/opt/usr/apps/krx3dTtSt1/`, stubbed `tizen.application`/`systeminfo`,
+  remote access pre-enabled with a fixed PIN), asks `/api/status` on 8098 and
+  fails on a load error or an ERROR log line naming a JS error — this is what
+  catches a missing runtime API such as `Buffer.from` on 4.4.3. Only startup
+  code runs; a missing API in a later path is still not caught. When the
+  service calls a new `tizen.*` API at startup, add it to the stub there. A failure prints the line, column and a
   snippet of the bundle; fix it in the Babel config or the dependency, not by
   editing `dist/`.
 - **`codeql.yml`** — security scanning on PRs; check its findings before

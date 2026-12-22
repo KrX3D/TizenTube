@@ -11,8 +11,14 @@
 #   --harmony_rest_parameters it parses what Chrome 47 shipped on top of that.
 #
 # --nolazy makes V8 parse every function body up front, so an error deep in a
-# function fails the check too, not only on its first call. Runtime APIs
-# (e.g. a missing Array.prototype method) are not covered, only syntax.
+# function fails the check too, not only on its first call.
+#
+# Parsing says nothing about runtime APIs, and those are what broke the TVs
+# (Buffer.from, TextDecoder). So the standalone service is then also started,
+# on Node 4.4.3 (Tizen 5.5) and 12.16.3 (Tizen 6.5), with a faked tizen object
+# and install path, and its remote access page is asked for /api/status
+# (scripts/runtime-start-check/start-service.js). That covers what runs at
+# startup, not every code path.
 name: Runtime syntax check
 
 on:
@@ -23,6 +29,7 @@ on:
       - "service/**"
       - "standalone/service/**"
       - "scripts/runtime-syntax-check/**"
+      - "scripts/runtime-start-check/**"
       - ".github/workflows/runtime-syntax-check.yml"
   workflow_dispatch:
 
@@ -32,6 +39,7 @@ permissions:
 env:
   BUILD_NODE_VERSION: '24'
   SERVICE_NODE_VERSION: '4.4.3'
+  SERVICE_NODE_VERSION_65: '12.16.3'
   USERSCRIPT_NODE_VERSION: '5.12.0'
 
 jobs:
@@ -64,7 +72,7 @@ jobs:
 
       - name: Download old Node runtimes
         run: |
-          for v in "$SERVICE_NODE_VERSION" "$USERSCRIPT_NODE_VERSION"; do
+          for v in "$SERVICE_NODE_VERSION" "$SERVICE_NODE_VERSION_65" "$USERSCRIPT_NODE_VERSION"; do
             curl -fsSL "https://nodejs.org/dist/v$v/node-v$v-linux-x64.tar.xz" | tar xJ -C "$RUNNER_TEMP"
           done
 
@@ -78,3 +86,13 @@ jobs:
         run: |
           "$RUNNER_TEMP/node-v$USERSCRIPT_NODE_VERSION-linux-x64/bin/node" --nolazy --harmony_rest_parameters \
             scripts/runtime-syntax-check/check-syntax.js --script dist/userScript.js
+
+      - name: Service starts on Node 4.4.3 (Tizen 5.5)
+        run: |
+          "$RUNNER_TEMP/node-v$SERVICE_NODE_VERSION-linux-x64/bin/node" \
+            scripts/runtime-start-check/start-service.js standalone/service/dist 5.5
+
+      - name: Service starts on Node 12.16.3 (Tizen 6.5)
+        run: |
+          "$RUNNER_TEMP/node-v$SERVICE_NODE_VERSION_65-linux-x64/bin/node" \
+            scripts/runtime-start-check/start-service.js standalone/service/dist 6.5
