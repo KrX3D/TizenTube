@@ -30,6 +30,7 @@ var fs = require('fs');
 var os = require('os');
 var path = require('path');
 var http = require('http');
+var crypto = require('crypto');
 
 var PKG = 'krx3dTtSt1';
 var APP_ID = PKG + '.TizenTubeStandalone';
@@ -61,7 +62,7 @@ function mkdirp(dir) {
 }
 
 function copy(from, to) {
-    fs.writeFileSync(to, fs.readFileSync(from));
+    fs.writeFileSync(to, fs.readFileSync(from), { mode: 0o600, flag: 'wx' });
 }
 
 function lanAddress() {
@@ -96,7 +97,10 @@ function get(host, pathname, done) {
 
 // ── Fake TV layout ──────────────────────────────────────────────────────────
 
-var root = fs.mkdtempSync ? fs.mkdtempSync(path.join(os.tmpdir(), 'tt-start-')) : path.join(os.tmpdir(), 'tt-start-' + process.pid);
+// Node 4.4.3 has no fs.mkdtempSync, so: a random name, private to this user, and
+// mkdirSync throws if it already exists.
+var root = path.join(os.tmpdir(), 'tt-start-' + crypto.randomBytes(16).toString('hex'));
+fs.mkdirSync(root, 0o700);
 var appDist = path.join(root, 'opt/usr/apps', PKG, 'res/wgt/service/dist');
 var home = path.join(root, 'home');
 var dataDir = path.join(home, 'apps_rw', PKG, 'data');
@@ -104,7 +108,7 @@ mkdirp(appDist);
 mkdirp(dataDir);
 copy(path.join(distDir, 'index.js'), path.join(appDist, 'index.js'));
 copy(path.join(distDir, 'bundle.js'), path.join(appDist, 'bundle.js'));
-fs.writeFileSync(path.join(dataDir, 'tt-remote-access.json'), JSON.stringify({ enabled: true, pin: PIN, locked: false }));
+fs.writeFileSync(path.join(dataDir, 'tt-remote-access.json'), JSON.stringify({ enabled: true, pin: PIN, locked: false }), { mode: 0o600, flag: 'wx' });
 process.env.HOME = home;
 
 var appInfo = { id: APP_ID, packageId: PKG, version: '0.0.0', name: 'TizenTube Standalone' };
