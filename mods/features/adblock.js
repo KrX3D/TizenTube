@@ -1426,7 +1426,12 @@ JSON.parse = function () {
               normalizeGridRenderer(tab.tabRenderer.content.tvSurfaceContentRenderer.content.gridRenderer, 'tab.grid');
             }
             const tabPlaylistRenderer = tab?.tabRenderer?.content?.tvSurfaceContentRenderer?.content?.playlistVideoListRenderer;
-            if (tabPlaylistRenderer?.contents) filterPlaylistRendererContents(tabPlaylistRenderer, tabPage, 'tab.playlist.renderer');
+            if (tabPlaylistRenderer?.contents) {
+              filterPlaylistRendererContents(tabPlaylistRenderer, tabPage, 'tab.playlist.renderer');
+              // Not notePlaylistPage: it stores one answer per page hash, and a
+              // page can carry several tabs.
+              addLongPress(tabPlaylistRenderer.contents);
+            }
           } catch (tabErr) { appendFileOnlyLog('tab.process.error', { msg: String(tabErr?.message || tabErr) }); }
         }
       }
