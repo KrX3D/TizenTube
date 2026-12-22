@@ -7,6 +7,7 @@ import { detectCurrentPage } from '../utils/page.js';
 import { currentPlaylistEditable } from '../features/playlistOwnership.js';
 import {
     currentChannelId,
+    currentPlaylistId,
     isChannelNameExempt,
     isChannelPageExempt,
     isPlaylistExempt,
@@ -199,7 +200,12 @@ function sortByConfiguredOrder(playlists) {
 
 function playlistEntries(data) {
     if (!configRead('longPressShowPlaylists')) return [];
-    const playlists = pickedPlaylists(getUserPlaylists() || []);
+    // Not the playlist the tile is already in: adding a video to the playlist
+    // you are looking at does nothing. Taken from the tile (as the remove entry
+    // does) or, failing that, from the open page.
+    const here = normalisePlaylistId(data.watchEndpointData?.playlistId || currentPlaylistId());
+    const playlists = pickedPlaylists(getUserPlaylists() || [])
+        .filter(p => !here || normalisePlaylistId(p.playlistId) !== here);
     const entries = [];
     for (const playlist of playlists.slice(0, MAX_PLAYLIST_ENTRIES)) {
         if (!playlist?.playlistId || !playlist?.title) continue;
