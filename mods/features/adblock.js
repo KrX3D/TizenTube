@@ -1222,6 +1222,8 @@ JSON.parse = function () {
       }
       if (r?.continuationContents?.horizontalListContinuation?.items) {
         const continuation = r.continuationContents.horizontalListContinuation;
+        deArrowify(continuation.items);
+        hqify(continuation.items);
         addLongPress(continuation.items);
         continuation.items = filterContinuationItems(continuation.items, detectedPage, !!continuation?.continuations, 'watchNext.continuation.horizontal');
         normalizeHorizontalListRenderer(continuation, 'watchNext.continuation.horizontal');
