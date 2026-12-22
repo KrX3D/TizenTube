@@ -17,7 +17,6 @@ import { appendFileOnlyLog } from '../utils/log.js';
 import { detectPageFromResponse, detectCurrentPage } from '../utils/page.js';
 import { getItemVideoId } from '../utils/tileItem.js';
 import {
-  hideVideo,
   processTileArraysDeep,
   consolidateShelves,
   clearCarryover,
@@ -34,12 +33,10 @@ import {
   filterShortsFromItems,
 } from './shorts.js';
 import { applyLibraryTabHiding, applyLibraryShelfSpacing } from './libraryTabHider.js';
-import { filterHiddenSpecialPlaylistTiles, filterHiddenSpecialPlaylistShelves } from './specialPlaylistHider.js';
-import { filterBadgedVideos } from './badgedVideoHider.js';
-import { hideViewCountsAndBadges, stripCountsFromItems } from './viewCountHider.js';
+import { runTileFilters, filterDeepTiles } from './tileFilters.js';
+import { filterHiddenSpecialPlaylistShelves } from './specialPlaylistHider.js';
+import { hideViewCountsAndBadges } from './viewCountHider.js';
 import { addDislikes } from './returnYoutubeDislike.js';
-import { filterByKeyword } from './keywordHider.js';
-import { filterHiddenChannels } from './channelHider.js';
 import { filterChannelShelves } from './channelShelfHider.js';
 import { filterMusicShelves } from './musicShelfHider.js';
 import { filterSurveyShelves } from './surveyHider.js';
@@ -643,12 +640,7 @@ function filterContinuationItems(items, pageName, hasContinuation = false, label
     }
   }
   clearKeepOneMarkers(items, label);
-  let filteredItems = hideVideo(items, pageName);
-  filteredItems = filterShortsFromItems(filteredItems, pageName);
-  filteredItems = filterBadgedVideos(filteredItems, pageName);
-  stripCountsFromItems(filteredItems, pageName);
-  filteredItems = filterByKeyword(filteredItems, pageName);
-  filteredItems = filterHiddenChannels(filteredItems, pageName);
+  const filteredItems = runTileFilters(items, 'continuation', pageName);
   // Every all-watched batch keeps its OWN helper. Do not try to reuse a single
   // helper across batches and return [] for the rest — that was tried and it
   // stops the playlist loading dead:
@@ -773,17 +765,7 @@ function processResponsePayload(payload, detectedPage) {
   }
   if (payload?.contents?.tvBrowseRenderer?.content?.tvSurfaceContentRenderer?.content?.gridRenderer?.items) {
     const grid = payload.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.gridRenderer;
-    grid.items = hideVideo(grid.items, detectedPage);
-    // Parity with the object-root grid handler below, which also runs these
-    // two. Their absence here is why members-only videos and Shorts came back
-    // on Home after finishing a video: that return trip is served through the
-    // array-root path, so only hideVideo ran and everything else was skipped.
-    grid.items = filterShortsFromItems(grid.items, detectedPage);
-    grid.items = filterBadgedVideos(grid.items, detectedPage);
-    stripCountsFromItems(grid.items, detectedPage);
-    grid.items = filterByKeyword(grid.items, detectedPage);
-    grid.items = filterHiddenChannels(grid.items, detectedPage);
-    if (detectedPage === 'playlists') grid.items = filterHiddenSpecialPlaylistTiles(grid.items);
+    grid.items = runTileFilters(grid.items, 'grid', detectedPage);
     addLongPress(grid.items);
     normalizeGridRenderer(grid, 'arrayPayload.contents.tvBrowseRenderer.grid');
   }
@@ -882,7 +864,7 @@ function processResponsePayload(payload, detectedPage) {
     addLongPress(arrayTopPlaylistRenderer.contents);
   }
   hideViewCountsAndBadges(payload);
-  processTileArraysDeep(payload, detectedPage, 'arrayPayload', 0, filterShortsFromItems);
+  processTileArraysDeep(payload, detectedPage, 'arrayPayload', 0, filterDeepTiles);
 }
 
 // ===== DeArrow request queue =====
@@ -1295,13 +1277,7 @@ JSON.parse = function () {
 
     if (r?.contents?.tvBrowseRenderer?.content?.tvSurfaceContentRenderer?.content?.gridRenderer?.items) {
       const grid = r.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.gridRenderer;
-      let gridItems = hideVideo(grid.items, detectedPage);
-      gridItems = filterShortsFromItems(gridItems, detectedPage);
-      gridItems = filterBadgedVideos(gridItems, detectedPage);
-      stripCountsFromItems(gridItems, detectedPage);
-      gridItems = filterByKeyword(gridItems, detectedPage);
-      gridItems = filterHiddenChannels(gridItems, detectedPage);
-      if (detectedPage === 'playlists') gridItems = filterHiddenSpecialPlaylistTiles(gridItems);
+      const gridItems = runTileFilters(grid.items, 'grid', detectedPage);
       addLongPress(gridItems);
       grid.items = gridItems;
       normalizeGridRenderer(grid, 'contents.tvBrowseRenderer.grid');
@@ -1444,13 +1420,7 @@ JSON.parse = function () {
             }
             const tabGridItems = tab?.tabRenderer?.content?.tvSurfaceContentRenderer?.content?.gridRenderer?.items;
             if (Array.isArray(tabGridItems)) {
-              let filteredTabGrid = hideVideo(tabGridItems, tabPage);
-              filteredTabGrid = filterShortsFromItems(filteredTabGrid, tabPage);
-              filteredTabGrid = filterBadgedVideos(filteredTabGrid, tabPage);
-              stripCountsFromItems(filteredTabGrid, tabPage);
-              filteredTabGrid = filterByKeyword(filteredTabGrid, tabPage);
-              filteredTabGrid = filterHiddenChannels(filteredTabGrid, tabPage);
-              if (tabPage === 'playlists') filteredTabGrid = filterHiddenSpecialPlaylistTiles(filteredTabGrid);
+              const filteredTabGrid = runTileFilters(tabGridItems, 'grid', tabPage);
               addLongPress(filteredTabGrid);
               tab.tabRenderer.content.tvSurfaceContentRenderer.content.gridRenderer.items = filteredTabGrid;
               normalizeGridRenderer(tab.tabRenderer.content.tvSurfaceContentRenderer.content.gridRenderer, 'tab.grid');
@@ -1529,7 +1499,7 @@ JSON.parse = function () {
     }
 
     mark('browseMs');
-    timeFilter('tilesDeep', () => processTileArraysDeep(r, detectedPage, 'response', 0, filterShortsFromItems));
+    timeFilter('tilesDeep', () => processTileArraysDeep(r, detectedPage, 'response', 0, filterDeepTiles));
     return r;
   } catch (error) {
     appendFileOnlyLog('parse.error', { msg: String(error), stack: String(error?.stack || '').slice(0, 200) });
@@ -1648,20 +1618,14 @@ function processShelvesTimed(shelves, shouldAddPreviews, pageHint) {
 
       let shelfItems = shelve?.shelfRenderer?.content?.horizontalListRenderer?.items;
       if (!Array.isArray(shelfItems)) continue;
-      shelfItems = timeFilter('tileFilters', () => {
-        let filtered = filterHiddenSpecialPlaylistTiles(shelfItems);
-        filtered = filterBadgedVideos(filtered, activePage);
-        stripCountsFromItems(filtered, activePage);
-        filtered = filterByKeyword(filtered, activePage);
-        return filterHiddenChannels(filtered, activePage);
-      });
+      shelfItems = timeFilter('tileFilters', () => runTileFilters(shelfItems, 'shelf', activePage));
       shelve.shelfRenderer.content.horizontalListRenderer.items = shelfItems;
       timeFilter('dearrow', () => deArrowify(shelfItems));
       timeFilter('hqify', () => hqify(shelfItems));
       timeFilter('longPress', () => addLongPress(shelfItems));
       if (shouldAddPreviews) timeFilter('previews', () => addPreviews(shelfItems));
       shelve.shelfRenderer.content.horizontalListRenderer._originalRowSize = shelfItems.length;
-      shelve.shelfRenderer.content.horizontalListRenderer.items = timeFilter('hideVideo', () => hideVideo(shelfItems, activePage));
+      shelve.shelfRenderer.content.horizontalListRenderer.items = timeFilter('hideVideo', () => runTileFilters(shelfItems, 'shelfLate', activePage));
       timeFilter('normalize', () => normalizeHorizontalListRenderer(shelve.shelfRenderer.content.horizontalListRenderer, `shelf:${activePage}:${i}`));
       if (!configRead('enableShorts')) {
         if (isShortsShelf(shelve)) { shelves.splice(i, 1); continue; }

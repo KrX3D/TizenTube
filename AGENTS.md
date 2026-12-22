@@ -153,6 +153,7 @@ scripts/tv-smoke-check/       # PC-side check of a TV over Remote Access (8098):
 | File | What it does |
 |---|---|
 | `adblock.js` | Patches `JSON.parse` to strip ad placements/slots from YouTube's data before the app renders it. Also runs DeArrow, hqify, tile processing, library-tab hiding, watch-progress caching, and most per-page-type UI patches from the same hook. **Everything in the patch body is wrapped in try/catch with `parse.error` logging (`appendFileOnlyLog`) and always returns the original parsed object on failure** — a thrown error here previously broke `JSON.parse` for the entire page; do not remove that wrapper. |
+| `tileFilters.js` | The per-tile filter registry (watched, Shorts, badges, view counts, keywords, channels, Watch Later/Liked). `adblock.js` calls `runTileFilters(items, surface, pageName)` for every shelf row, grid and continuation on both response paths; `filterDeepTiles` is the deep walk's version. **Register new per-tile filters here, not in `adblock.js`**; leave `on` out so they run on every surface. A filter that throws is logged as `tileFilter.error` and skipped. |
 | `sponsorblock.js` | SponsorBlock integration. Uses a *scheduled* `setTimeout` (`scheduleSkip()`) timed to the exact next segment boundary, adjusted for `video.playbackRate`, rather than polling — don't reintroduce a polling/`timeupdate`-based approach without a specific reason. `buildOverlay()` retries every 100ms if the slider DOM element isn't ready yet instead of giving up. |
 | `standaloneUserscript.js` | Only active when `window.location.hostname === 'localhost'` (i.e. running inside standalone mode's local proxy). Redirects `fetch`/`XHR`/`sendBeacon`/img/script `src` for YouTube/Google hosts through the local CORS-bypass proxy. Has its own hostname allowlist — keep it in sync with `standalone/service/index.js`'s server-side allowlist if you touch either. |
 | `viewportSpoofing.js` | Overrides `window.screen` + `matchMedia` width/height queries to report a different resolution to YouTube (`spoofViewport` config: disabled/2160p/1440p/1080p). For TVs that under-report their real decode capability. |
@@ -427,8 +428,15 @@ grid handler was missing `filterShortsFromItems` and
 *both* continuation sites; `hideRelatedVideos` is called from both watch-next
 sites.
 
-When adding anything per-item or per-shelf, put the logic in its own module and
-call it from both sites — `mods/features/sidebarChannelButton.js` is the shape
+Per-tile filters are therefore registered once, in
+`mods/features/tileFilters.js`, and both paths run that list. Add a new one
+there. It only reaches places where a handler calls `runTileFilters`: tab pages
+(`tvSecondaryNavRenderer`) still have no array-root handler, and the watch
+branch handles only its own response shapes. The playlist "keep one helper"
+rule stays outside, in `filterContinuationItems`.
+
+When adding anything else, such as a per-shelf filter, put the logic in its own
+module and call it from both sites — `mods/features/sidebarChannelButton.js` is the shape
 to copy — rather than duplicating the body. Grep for the sibling call site
 before assuming one hook is enough.
 
