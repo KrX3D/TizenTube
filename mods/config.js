@@ -186,6 +186,8 @@ const defaultConfig = {
   hideSurveys: false,
   hidePremiumShelves: false,
   hidePageAlerts: true,
+  // Ids from HOME_ROWS in features/homeRowHider.js.
+  hiddenHomeRows: [],
   enableJumpToPercentage: false,
   hideRelatedVideosPlayer: false,
   spoofViewport: 'disabled',

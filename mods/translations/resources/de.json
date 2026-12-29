@@ -433,6 +433,18 @@
                     "hideSurveys": "Feedback-Umfragen ausblenden",
                     "hidePremiumShelves": "YouTube-Premium-Regale ausblenden",
                     "hidePageAlerts": "YouTube-Hinweisbanner ausblenden",
+                    "hiddenHomeRows": {
+                        "title": "Startseiten-Reihen ausblenden",
+                        "options": {
+                            "recommended": "Empfohlen",
+                            "moreRecommendations": "Weitere Empfehlungen",
+                            "newForYou": "Neu für dich",
+                            "recentlyUploaded": "Kürzlich hochgeladen",
+                            "continueWatching": "Weiter ansehen",
+                            "recommendedShows": "Empfohlene Shows",
+                            "musicVideos": "Empfohlene Musikvideos"
+                        }
+                    },
                     "sortSidebarContents": {
                         "title": "Seitenleiste sortieren",
                         "subtitle": "Ändere die Reihenfolge der Einträge in der Seitenleiste",

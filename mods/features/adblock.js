@@ -43,6 +43,7 @@ import { filterChannelShelves } from './channelShelfHider.js';
 import { filterMusicShelves } from './musicShelfHider.js';
 import { filterSurveyShelves } from './surveyHider.js';
 import { filterPremiumShelves } from './premiumShelfHider.js';
+import { filterHomeRows } from './homeRowHider.js';
 import { logPageAlerts } from './pageAlertLog.js';
 import { logHomeShelves } from './homeShelfLog.js';
 import { filterPageAlerts } from './pageAlertHider.js';
@@ -1592,6 +1593,8 @@ function processShelvesTimed(shelves, shouldAddPreviews, pageHint) {
     filterPremiumShelves(shelves, activePage);
     logPageAlerts(shelves, activePage);
     filterPageAlerts(shelves, activePage);
+    // After the others: it keeps a row if it would leave the response empty.
+    filterHomeRows(shelves, activePage);
   });
   for (let i = shelves.length - 1; i >= 0; i--) {
     try {

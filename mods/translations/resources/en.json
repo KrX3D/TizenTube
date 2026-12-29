@@ -433,6 +433,18 @@
                     "hideSurveys": "Hide Feedback Surveys",
                     "hidePremiumShelves": "Hide YouTube Premium Shelves",
                     "hidePageAlerts": "Hide YouTube Notice Banners",
+                    "hiddenHomeRows": {
+                        "title": "Hide Home Rows",
+                        "options": {
+                            "recommended": "Recommended",
+                            "moreRecommendations": "More Recommendations",
+                            "newForYou": "New to You",
+                            "recentlyUploaded": "Recently Uploaded",
+                            "continueWatching": "Continue Watching",
+                            "recommendedShows": "Recommended Shows",
+                            "musicVideos": "Recommended Music Videos"
+                        }
+                    },
                     "sortSidebarContents": {
                         "title": "Sort Sidebar Contents",
                         "subtitle": "Change the order of the entries in the sidebar",
