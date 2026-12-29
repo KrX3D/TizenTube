@@ -467,6 +467,15 @@
                         "unhide": "Select to show this channel again",
                         "empty": "No channels are hidden"
                     },
+                    "aiChannels": {
+                        "title": "Hidden AI Channels",
+                        "subtitle": "Select a channel that was hidden by mistake to show it again",
+                        "enable": "Hide AI Channels",
+                        "enableSubtitle": "Home, Search and suggestions. List: AiSList by Override92 (CC BY-NC 4.0)",
+                        "hidden": "Hidden",
+                        "shown": "Shown anyway",
+                        "empty": "No AI channel has been hidden yet"
+                    },
                     "subscriptionChannelFilter": {
                         "title": "Hide Channels on Subscriptions",
                         "subtitle": "Select a channel to hide or show its videos on the Subscriptions page (and the Subscriptions part of the TV home bar row). The channel itself stays reachable.",
@@ -643,6 +652,8 @@
         "playPlaylist": "Play Playlist"
     },
     "toasts": {
+        "aiListReady": "AI channel list is ready.",
+        "aiListFailed": "The AI channel list could not be loaded. It is tried again later.",
         "feedbackSent": "Feedback sent.",
         "feedbackFailed": "Could not send the feedback.",
         "downloadingUpdate": "Downloading update, please wait...",
@@ -688,6 +699,7 @@
         }
     },
     "general": {
+        "aiMarker": "AI:",
         "dislikes": "Dislikes",
         "countSuffix": {
             "thousand": "K",

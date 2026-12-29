@@ -643,6 +643,22 @@ export default function modernUI(update, parameters) {
                                     action: 'SHOW_SUBSCRIPTION_CHANNEL_FILTER'
                                 }
                             }
+                        },
+                        {
+                            name: t('settings.options.uiSettings.options.aiChannels.enable'),
+                            subtitle: t('settings.options.uiSettings.options.aiChannels.enableSubtitle'),
+                            icon: 'VISIBILITY_OFF',
+                            value: 'enableAiChannelFilter'
+                        },
+                        {
+                            name: t('settings.options.uiSettings.options.aiChannels.title'),
+                            icon: 'PERSON',
+                            value: null,
+                            action: {
+                                customAction: {
+                                    action: 'SHOW_AI_CHANNELS'
+                                }
+                            }
                         }
                     ]
                 },
