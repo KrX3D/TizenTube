@@ -9,10 +9,19 @@ import { appendFileOnlyLog } from '../utils/log.js';
 // pointless, and YouTube TV keeps a top-level <svg> sprite sheet that other
 // elements reference — hiding it breaks icons once the screen comes back.
 //
-// Any keypress restores it. The grace period matters: the same keypress that
+// Any keypress except volume and mute restores it. The grace period matters: the same keypress that
 // triggers the action would otherwise be seen by the restore handler in the
 // same tick and undo it immediately.
 const RESTORE_GRACE_MS = 1000;
+
+// Turning the sound down at night must not light the panel up (upstream #816).
+// 173-175 are the browser codes, 447-449 Samsung's.
+const VOLUME_KEY_CODES = [173, 174, 175, 447, 448, 449];
+const VOLUME_KEY_NAME = /^(Audio)?Volume(Up|Down|Mute)$/;
+
+function isVolumeKey(evt) {
+  return VOLUME_KEY_CODES.indexOf(evt.keyCode) !== -1 || VOLUME_KEY_NAME.test(evt.key || '');
+}
 
 function eachRestorableChild(fn) {
   for (const child of document.body.children) {
@@ -32,8 +41,8 @@ export function screenOff() {
   }
 }
 
-function restoreIfNeeded() {
-  if (!window.__ttScreenOffAt) return;
+function restoreIfNeeded(evt) {
+  if (!window.__ttScreenOffAt || isVolumeKey(evt)) return;
   if (Date.now() - window.__ttScreenOffAt <= RESTORE_GRACE_MS) return;
   try {
     // Cleared rather than set to 'block'. Upstream forces display:block on
