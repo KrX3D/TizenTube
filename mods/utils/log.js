@@ -5,6 +5,15 @@ import { isCategoryEnabled, applyVerbosity } from './logCategories.js';
 // Structured logging shared by every module: the file log, syslog, the remote
 // access page and, for appendVisibleLog, the on-screen console.
 
+/** Whether anything is recording log lines right now. */
+export function isLogSinkEnabled() {
+  return configRead('enableDebugConsole')
+    || configRead('enableDebugLogging')
+    || configRead('syslogEnabled')
+    // The remote access page (standalone, port 8098) open in a browser.
+    || window.__ttRemoteViewer === true;
+}
+
 export function appendFileOnlyLog(label, payload) {
   // Categories only ever come into play while something is actually consuming
   // logs. The sinks are the visual console (which reads __ttFileOnlyLogs for
@@ -12,12 +21,7 @@ export function appendFileOnlyLog(label, payload) {
   // page —
   // with none of them on, nothing is recorded at all and the category list is
   // irrelevant.
-  const anySinkEnabled = configRead('enableDebugConsole')
-    || configRead('enableDebugLogging')
-    || configRead('syslogEnabled')
-    // The remote access page (standalone, port 8098) open in a browser.
-    || window.__ttRemoteViewer === true;
-  if (!anySinkEnabled) return;
+  if (!isLogSinkEnabled()) return;
   // Filtering happens before the entry is built, so a disabled category costs
   // nothing — no JSON.stringify, no queue entry, and no work for
   // logServer.js's once-a-second in-page serialize.
