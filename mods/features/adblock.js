@@ -44,6 +44,7 @@ import { filterMusicShelves } from './musicShelfHider.js';
 import { filterSurveyShelves } from './surveyHider.js';
 import { filterPremiumShelves } from './premiumShelfHider.js';
 import { logPageAlerts } from './pageAlertLog.js';
+import { logHomeShelves } from './homeShelfLog.js';
 import { filterPageAlerts } from './pageAlertHider.js';
 import { hideRelatedVideos } from './relatedVideosHider.js';
 import { dedupeShelves } from './duplicateVideoHider.js';
@@ -1582,6 +1583,8 @@ function processShelvesTimed(shelves, shouldAddPreviews, pageHint) {
   if (!Array.isArray(shelves)) return;
   const activePage = pageHint || window.__ttLastDetectedPage || detectCurrentPage();
   timeFilter('shelfFilters', () => {
+    // First, so rows the filters below remove are logged too.
+    logHomeShelves(shelves, activePage);
     filterHiddenSpecialPlaylistShelves(shelves);
     filterChannelShelves(shelves, activePage);
     filterMusicShelves(shelves, activePage);

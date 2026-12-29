@@ -83,6 +83,8 @@ const PREFIX_CATEGORY = {
   internals: 'other',
   // Rare (YouTube's alert boxes between rows) and its content is the point.
   pageAlert: 'other',
+  // One line per distinct Home row and session, kept for the same reason.
+  homeShelf: 'other',
   // The Subscriptions channel picker and its unfiltered fetch: one line per
   // opening, so on with 'other' rather than lost with 'filters'.
   subscriptionChannels: 'other', browseRaw: 'other',
@@ -240,6 +242,8 @@ const VERBATIM_LABELS = [
   // The whole alert box YouTube sent (pageAlertLog.js): its text and buttons
   // are what the line exists for.
   'pageAlert.',
+  // What a Home row is made of (homeShelfLog.js), read to pick hide options.
+  'homeShelf.',
 ];
 
 /**
