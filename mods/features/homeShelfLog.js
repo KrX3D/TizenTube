@@ -20,7 +20,8 @@ const SAMPLE_TILES = 3;
 // Bulk without meaning for telling rows apart.
 const HEADER_NOISE = ['trackingParams', 'clickTrackingParams', 'thumbnails'];
 
-const _seen = new Set();
+// Row id -> how often it came this session.
+const _seen = new Map();
 
 function shelfItems(renderer) {
   const content = renderer?.content || renderer;
@@ -87,11 +88,18 @@ export function logHomeShelves(shelves, pageName = null) {
       const shelve = shelves[i];
       if (!shelve || typeof shelve !== 'object') continue;
       const info = describeShelf(shelve);
-      // Once per row and session; the videos in it change on every refresh.
+      // In full once per row and session; the videos in it change on every refresh.
       // The unnamed rows are told apart by their text and tile kinds.
       const id = JSON.stringify([info.type, info.title || [info.texts, Object.keys(info.tileKinds)]]);
-      if (_seen.has(id)) continue;
-      _seen.add(id);
+      const times = (_seen.get(id) || 0) + 1;
+      _seen.set(id, times);
+      if (times > 1) {
+        // Short: what the row is made of is in its homeShelf.seen line.
+        appendFileOnlyLog('homeShelf.repeat', {
+          pageName, index: i, of: shelves.length, title: info.title, type: info.type, times,
+        });
+        continue;
+      }
       const header = info.header && JSON.parse(JSON.stringify(info.header,
         (key, value) => (HEADER_NOISE.indexOf(key) === -1 ? value : undefined)));
       appendFileOnlyLog(LABEL, { pageName, index: i, of: shelves.length, ...info, header });
