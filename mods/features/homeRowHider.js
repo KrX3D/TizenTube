@@ -7,8 +7,9 @@ import { shelfHeaderTitle } from './premiumShelfHider.js';
 // The rows are ordinary shelfRenderers. homeShelf.seen lines from the Tizen 5.5
 // TV (2026-12-29) show nothing but the title to tell them apart, so they are
 // matched on the full title, in German and English only. The German titles are
-// from that log; the English ones are unconfirmed. The music videos row is the
-// exception: its header has a YouTube Music icon, the same in every language.
+// from that log; the English ones are unconfirmed. The music entry is the
+// exception: it covers every row with the YouTube Music icon in its header
+// ("Empfohlene Musikvideos", "Popmusik", ...), the same in every language.
 export const HOME_ROWS = [
   { id: 'recommended', titles: ['empfohlen', 'recommended'] },
   { id: 'moreRecommendations', titles: ['weitere empfehlungen', 'more recommendations'] },
