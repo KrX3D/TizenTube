@@ -6,6 +6,7 @@ import resolveCommand from '../resolveCommand.js';
 import { getStandaloneVersion, moduleVersion } from '../version.js';
 import { remoteAccessSubtitle } from '../features/remoteAccess.js';
 import { stopTimerSubtitle } from '../features/stopTimer.js';
+import { HOME_ROWS } from '../features/homeRowHider.js';
 
 const qrcodes = {};
 
@@ -681,6 +682,18 @@ export default function modernUI(update, parameters) {
                             name: t('settings.options.uiSettings.options.hidePageAlerts'),
                             icon: null,
                             value: 'hidePageAlerts'
+                        },
+                        {
+                            name: t('settings.options.uiSettings.options.hiddenHomeRows.title'),
+                            icon: 'VISIBILITY_OFF',
+                            value: null,
+                            arrayToEdit: 'hiddenHomeRows',
+                            menuId: 'tt-hidden-home-rows',
+                            options: HOME_ROWS.map(row => ({
+                                name: t(`settings.options.uiSettings.options.hiddenHomeRows.options.${row.id}`),
+                                icon: row.id === 'musicVideos' ? 'YOUTUBE_MUSIC' : 'PLAY_ARROW',
+                                value: row.id
+                            }))
                         },
                         {
                             name: t('settings.options.uiSettings.options.hiddenPlaylists.title'),
