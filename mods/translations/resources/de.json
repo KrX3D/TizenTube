@@ -467,6 +467,15 @@
                         "unhide": "Auswählen, um den Kanal wieder einzublenden",
                         "empty": "Es sind keine Kanäle ausgeblendet"
                     },
+                    "aiChannels": {
+                        "title": "Ausgeblendete KI-Kanäle",
+                        "subtitle": "Einen versehentlich ausgeblendeten Kanal auswählen, um ihn wieder anzuzeigen",
+                        "enable": "KI-Kanäle ausblenden",
+                        "enableSubtitle": "Startseite, Suche und Vorschläge. Liste: AiSList von Override92 (CC BY-NC 4.0)",
+                        "hidden": "Ausgeblendet",
+                        "shown": "Wird trotzdem angezeigt",
+                        "empty": "Bisher wurde kein KI-Kanal ausgeblendet"
+                    },
                     "subscriptionChannelFilter": {
                         "title": "Kanäle in Abos ausblenden",
                         "subtitle": "Kanal auswählen, um seine Videos auf der Abos-Seite (und im Abo-Teil der Zeile in der TV-Startleiste) aus- oder einzublenden. Der Kanal selbst bleibt erreichbar.",
@@ -643,6 +652,8 @@
         "playPlaylist": "Playlist abspielen"
     },
     "toasts": {
+        "aiListReady": "Die Liste der KI-Kanäle ist bereit.",
+        "aiListFailed": "Die Liste der KI-Kanäle konnte nicht geladen werden. Es wird später erneut versucht.",
         "feedbackSent": "Feedback gesendet.",
         "feedbackFailed": "Das Feedback konnte nicht gesendet werden.",
         "downloadingUpdate": "Update wird heruntergeladen, bitte warten...",
@@ -688,6 +699,7 @@
         }
     },
     "general": {
+        "aiMarker": "KI:",
         "dislikes": "Dislikes",
         "countSuffix": {
             "thousand": " Tsd.",

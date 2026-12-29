@@ -18,6 +18,7 @@ import showLongPressMenuSettings from './ui/longPressMenuSettings.js';
 import showLongPressPlaylists from './ui/longPressPlaylistSettings.js';
 import showHiddenChannels from './ui/hiddenChannelsSettings.js';
 import showSubscriptionChannels from './ui/subscriptionChannelsSettings.js';
+import showAiChannels from './ui/aiChannelsSettings.js';
 import showHideWatchedExemptions from './ui/hideWatchedExemptionsSettings.js';
 import { markVideoWatched } from './features/markWatched.js';
 import {
@@ -522,6 +523,10 @@ function customAction(action, parameters) {
             break;
         case 'UNHIDE_CHANNEL':
             showHiddenChannels('UNHIDE_CHANNEL', parameters);
+            break;
+        case 'SHOW_AI_CHANNELS':
+        case 'TOGGLE_AI_CHANNEL':
+            showAiChannels(action, parameters);
             break;
         case 'SHOW_SUBSCRIPTION_CHANNEL_FILTER':
             showSubscriptionChannels('subscriptionChannelFilter');

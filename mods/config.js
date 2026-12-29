@@ -174,6 +174,9 @@ const defaultConfig = {
   // where it lives so that an upgrade reaches a config that already has an
   // empty list written into it. Anything set here is taken as deliberate.
   hiddenTitleKeywords: [],
+  enableAiChannelFilter: false,
+  // Handles shown although they are on the list; see aiChannelFilter.js.
+  allowedAiChannels: [],
   hideMembersOnlyVideos: false,
   hideViewCounts: false,
   hideQualityBadges: false,

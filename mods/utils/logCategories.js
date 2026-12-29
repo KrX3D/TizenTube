@@ -51,7 +51,7 @@ const PREFIX_CATEGORY = {
   membersOnly: 'filters', survey: 'filters', channelShelf: 'filters',
   specialPlaylist: 'filters', libraryTab: 'filters', duplicate: 'filters',
   channelHider: 'filters', musicShelf: 'filters', aggregateShelf: 'filters',
-  homeRow: 'filters',
+  homeRow: 'filters', aiChannel: 'filters',
   // Not interested and Don't recommend channel, which is what the filters
   // category covers on the response side too.
   feedback: 'filters',

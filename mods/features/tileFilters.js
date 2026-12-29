@@ -5,6 +5,7 @@ import { filterBadgedVideos } from './badgedVideoHider.js';
 import { stripCountsFromItems } from './viewCountHider.js';
 import { filterByKeyword } from './keywordHider.js';
 import { filterHiddenChannels } from './channelHider.js';
+import { filterAiChannels } from './aiChannelFilter.js';
 import { filterHiddenSpecialPlaylistTiles } from './specialPlaylistHider.js';
 
 /**
@@ -43,6 +44,8 @@ const TILE_FILTERS = [
   { name: 'counts', run: stripCountsFromItems, on: ['shelf', 'grid', 'continuation'] },
   { name: 'keyword', run: filterByKeyword, on: ['shelf', 'grid', 'continuation'] },
   { name: 'channels', run: filterHiddenChannels, on: ['shelf', 'grid', 'continuation'] },
+  // Not on 'deep': on a watch page that walk also reaches the user's own queue.
+  { name: 'aiChannels', run: filterAiChannels, on: ['shelf', 'grid', 'continuation'] },
   { name: 'specialPlaylists', run: filterHiddenSpecialPlaylistTiles },
 ];
 

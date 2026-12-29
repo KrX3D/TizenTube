@@ -2,6 +2,7 @@ import { configRead, configWrite } from '../config.js';
 import { appendFileOnlyLog } from '../utils/log.js';
 import { getItemVideoId } from '../utils/tileItem.js';
 import { lockupSubtitle } from '../utils/lockupViewModel.js';
+import { fetchUploader } from '../utils/uploaderLookup.js';
 
 /**
  * subscriptionChannelFilter.js — channels whose videos are left out of the
@@ -125,17 +126,11 @@ const _failed = new Set();
 const _pending = new Set();
 
 function lookupUploader(videoId) {
-  const url = 'https://www.youtube.com/oembed?format=json&url='
-    + encodeURIComponent('https://www.youtube.com/watch?v=' + videoId);
-  return fetch(url, { credentials: 'omit' })
-    .then(res => (res.ok ? res.json() : null))
-    .then((data) => {
-      const name = String((data && data.author_name) || '').trim();
-      if (!name) { _failed.add(videoId); return ''; }
-      uploaders()[videoId] = name.slice(0, 100);
-      return name;
-    })
-    .catch(() => { _failed.add(videoId); return ''; });
+  return fetchUploader(videoId).then((uploader) => {
+    if (!uploader) { _failed.add(videoId); return ''; }
+    uploaders()[videoId] = uploader.name;
+    return uploader.name;
+  });
 }
 
 /** Look up the uploaders of these videos, a few at a time. Resolves to how many failed. */
