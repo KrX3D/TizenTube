@@ -43,7 +43,7 @@ import { filterChannelShelves } from './channelShelfHider.js';
 import { filterMusicShelves } from './musicShelfHider.js';
 import { filterSurveyShelves } from './surveyHider.js';
 import { filterPremiumShelves } from './premiumShelfHider.js';
-import { filterHomeRows } from './homeRowHider.js';
+import { filterHomeRows, fillEmptyHomeResponse, hasRows } from './homeRowHider.js';
 import { logPageAlerts } from './pageAlertLog.js';
 import { logHomeShelves } from './homeShelfLog.js';
 import { filterPageAlerts } from './pageAlertHider.js';
@@ -1583,6 +1583,7 @@ function processShelves(shelves, shouldAddPreviews = true, pageHint = null) {
 function processShelvesTimed(shelves, shouldAddPreviews, pageHint) {
   if (!Array.isArray(shelves)) return;
   const activePage = pageHint || window.__ttLastDetectedPage || detectCurrentPage();
+  const hadRows = hasRows(shelves);
   timeFilter('shelfFilters', () => {
     // First, so rows the filters below remove are logged too.
     logHomeShelves(shelves, activePage);
@@ -1593,7 +1594,7 @@ function processShelvesTimed(shelves, shouldAddPreviews, pageHint) {
     filterPremiumShelves(shelves, activePage);
     logPageAlerts(shelves, activePage);
     filterPageAlerts(shelves, activePage);
-    // After the others: it keeps a row if it would leave the response empty.
+    // After the others: it may keep a row if it would leave the response empty.
     filterHomeRows(shelves, activePage);
   });
   for (let i = shelves.length - 1; i >= 0; i--) {
@@ -1687,5 +1688,6 @@ function processShelvesTimed(shelves, shouldAddPreviews, pageHint) {
     // Last, so it sees shelves after every other filter — deduping earlier would
     // let an ad or Shorts tile claim the "first occurrence" and hide the real one.
     dedupeShelves(shelves, activePage);
+    if (hadRows) fillEmptyHomeResponse(shelves, activePage);
   });
 }

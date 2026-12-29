@@ -38,12 +38,31 @@ function isHeaderlessVideoRow(shelve) {
   return Array.isArray(items) && items.some(item => item?.tileRenderer);
 }
 
+// A response left without rows can stop YouTube from loading more (seen with
+// playlists), and hidden rows do fill whole responses: "Weitere Empfehlungen"
+// always, the first ones after a refresh now and then. So one or two ordinary
+// rows are held back from fuller responses and shown where one would be empty.
+// They are held after all other filters ran, so they go in as they are.
+const MAX_HELD = 2;
+const MIN_ROWS_TO_HOLD = 3;
+let _held = [];
+
+function hiddenRows() {
+  const hidden = configRead('hiddenHomeRows');
+  return Array.isArray(hidden) ? HOME_ROWS.filter(row => hidden.indexOf(row.id) !== -1) : [];
+}
+
+export function hasRows(shelves) {
+  return Array.isArray(shelves) && shelves.some(shelve => shelve?.shelfRenderer);
+}
+
 export function filterHomeRows(shelves, pageName = null) {
   if (pageName !== 'home' || !Array.isArray(shelves)) return;
-  const hidden = configRead('hiddenHomeRows');
-  if (!Array.isArray(hidden) || hidden.length === 0) return;
+  const rows = hiddenRows();
+  if (!rows.length) return;
   try {
-    const rows = HOME_ROWS.filter(row => hidden.indexOf(row.id) !== -1);
+    // The choice may have changed since a row was held.
+    _held = _held.filter(shelve => !isHiddenRow(shelve, rows));
     const remove = [];
     let underHiddenRow = false;
     for (const shelve of shelves) {
@@ -53,13 +72,11 @@ export function filterHomeRows(shelves, pageName = null) {
     }
     if (!remove.length) return;
 
-    // A response left without rows can stop YouTube from loading more (seen
-    // with playlists), and "Weitere Empfehlungen" fills whole responses in the
-    // middle of Home. So the last row stays then; there it has no title.
+    // Nothing held yet, e.g. right after the app started: leave the last row.
     let kept = 0;
-    if (!shelves.some(shelve => shelve?.shelfRenderer && remove.indexOf(shelve) === -1)) {
-      remove.pop();
+    if (!_held.length && !shelves.some(shelve => shelve?.shelfRenderer && remove.indexOf(shelve) === -1)) {
       kept = 1;
+      remove.pop();
     }
     for (const shelve of remove) shelves.splice(shelves.indexOf(shelve), 1);
     appendFileOnlyLog('homeRow.removed', {
@@ -68,4 +85,25 @@ export function filterHomeRows(shelves, pageName = null) {
   } catch (err) {
     appendFileOnlyLog('homeRow.error', { msg: String(err?.message || err) });
   }
+}
+
+/** Last step for a Home response that came with rows: fill it, or hold one back. */
+export function fillEmptyHomeResponse(shelves, pageName = null) {
+  if (pageName !== 'home' || !hiddenRows().length) return;
+  if (!hasRows(shelves)) {
+    const row = _held.shift();
+    if (row) shelves.push(row);
+    appendFileOnlyLog('homeRow.filled', { pageName, title: row ? shelfHeaderTitle(row) : null, count: _held.length });
+    return;
+  }
+  if (_held.length >= MAX_HELD) return;
+  const usable = shelves.filter(shelve => shelve?.shelfRenderer && shelfHeaderTitle(shelve));
+  if (usable.length < MIN_ROWS_TO_HOLD) return;
+  // Not a row with untitled rows below it: those would end up under another.
+  const row = usable[usable.length - 1];
+  const next = shelves[shelves.indexOf(row) + 1];
+  if (next?.shelfRenderer && isHeaderlessVideoRow(next)) return;
+  shelves.splice(shelves.indexOf(row), 1);
+  _held.push(row);
+  appendFileOnlyLog('homeRow.held', { pageName, title: shelfHeaderTitle(row), count: _held.length });
 }
