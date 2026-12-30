@@ -5,15 +5,20 @@ configChangeEmitter.addEventListener('configChange', (event) => {
     const { key, value } = event.detail;
     if (key === 'enableWhoIsWatchingMenu') {
         disableWhosWatching(value);
+    } else if (key === 'permanentlyEnableWhoIsWatchingMenu') {
+        disableWhosWatching(configRead('enableWhoIsWatchingMenu'));
     }
 });
 
-let interval;
+const ACTIONS_KEY = 'yt.leanback.default::recurring_actions';
+
+let interval = null;
 
 // Beyond which the screens have either appeared or not. Long enough to cover a
 // slow launch, short enough that a viewer who gives up and closes the app has
 // probably not done so yet.
 const FIRING_WINDOW_MS = 30000;
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 let firingTimer = null;
 
 // The keys this file writes, and therefore the ones whose movement says
@@ -23,6 +28,34 @@ const OURS = [
     'whos_watching_fullscreen_zero_accounts',
     'startup-screen-signed-out-welcome-back',
 ];
+
+/** YouTube's stored actions, or null when missing or unreadable (first boot, reset). */
+function readRecurringActions() {
+    try {
+        const stored = JSON.parse(localStorage[ACTIONS_KEY] || 'null');
+        return stored?.data?.data ? stored : null;
+    } catch (err) {
+        console.warn('[disableWhosWatching] Failed to read/parse recurring_actions:', err);
+        return null;
+    }
+}
+
+/**
+ * Set when our three screens last fired. YouTube keeps saving its own actions
+ * into the same entry, so every write starts from what is stored now.
+ */
+function setLastFired(time) {
+    const stored = readRecurringActions();
+    if (!stored) return;
+    for (const name of OURS) {
+        if (stored.data.data[name]) stored.data.data[name].lastFired = time;
+    }
+    try {
+        localStorage[ACTIONS_KEY] = JSON.stringify(stored);
+    } catch (err) {
+        console.warn('[disableWhosWatching] Failed to write recurring_actions:', err);
+    }
+}
 
 /** Seconds since each action last fired, by name. */
 function ageOf(data, names) {
@@ -73,9 +106,9 @@ function watchForFiring(dataAtStartup) {
     firingTimer = setTimeout(function () {
         firingTimer = null;
         try {
-            const raw = localStorage['yt.leanback.default::recurring_actions'];
-            if (!raw) return;
-            const after = (JSON.parse(raw).data || {}).data || {};
+            const stored = readRecurringActions();
+            if (!stored) return;
+            const after = stored.data.data;
             const fired = [];
             const appeared = [];
             Object.keys(after).forEach(function (name) {
@@ -107,24 +140,15 @@ function watchForFiring(dataAtStartup) {
 }
 
 function disableWhosWatching(value) {
-    // FIX: Wrap the entire function body — localStorage may be missing or corrupt
-    // (e.g. first boot, reset, or storage quota hit) and JSON.parse can throw.
-    let LeanbackRecurringActions;
-    try {
-        const raw = localStorage['yt.leanback.default::recurring_actions'];
-        if (!raw) {
-            console.warn('[disableWhosWatching] recurring_actions not found in localStorage — skipping');
-            return;
-        }
-        LeanbackRecurringActions = JSON.parse(raw);
-        if (!LeanbackRecurringActions || !LeanbackRecurringActions.data || !LeanbackRecurringActions.data.data) return;
-    } catch (err) {
-        console.warn('[disableWhosWatching] Failed to read/parse recurring_actions:', err);
-        return;
+    // Always restarted below when still wanted, so repeated calls cannot stack.
+    if (interval) {
+        clearInterval(interval);
+        interval = null;
     }
 
     const shouldPermanentlyEnable = configRead('permanentlyEnableWhoIsWatchingMenu');
-    const date = new Date();
+    const data = readRecurringActions()?.data.data || {};
+    const now = Date.now();
 
     // Which startup screens this TV actually has, and which of them this code
     // knows about.
@@ -132,7 +156,7 @@ function disableWhosWatching(value) {
     // Reported: powering the TV off on a page and starting it again goes
     // straight back in, but powering it off during a video asks for the
     // profile first. Three keys are pushed forward below and evidently none of
-    // them governs that second path — but they are pushed with `&&`, so a key
+    // them governs that second path — but only when present, so a key
     // that is not there is skipped in silence and a key that is there under
     // another name is never touched at all. Either way the result is the same
     // screen and no explanation.
@@ -140,19 +164,13 @@ function disableWhosWatching(value) {
     // Names only. These are the identifiers of YouTube's own startup
     // promotions; the values are timestamps and say nothing useful here.
     try {
-        const known = [
-            'startup-screen-account-selector-with-guest',
-            'whos_watching_fullscreen_zero_accounts',
-            'startup-screen-signed-out-welcome-back',
-        ];
-        const data = (LeanbackRecurringActions.data && LeanbackRecurringActions.data.data) || {};
         const present = Object.keys(data);
         appendFileOnlyLog('whosWatching.actions', {
             enabling: !!value,
             actions: present,
             // The ones this file reaches for and did not find, which is the
             // list to compare against anything new in `actions`.
-            missing: known.filter(function (key) { return present.indexOf(key) === -1; }),
+            missing: OURS.filter(function (key) { return present.indexOf(key) === -1; }),
             // How long ago each one fired, so the list is not just names.
             // Relative seconds rather than the stored timestamps: an absolute
             // one is a precise record of when this TV gets used, and the
@@ -160,60 +178,23 @@ function disableWhosWatching(value) {
             // future, which is this file's own doing.
             agoSec: ageOf(data, present),
         });
-
     } catch (err) { }
 
     if (!value) {
-        try {
-            // Setting it after 7 days should be enough, as it'll get executed every time the app launches.
-            date.setDate(date.getDate() + 7);
-            LeanbackRecurringActions.data.data["startup-screen-account-selector-with-guest"] &&
-                (LeanbackRecurringActions.data.data["startup-screen-account-selector-with-guest"].lastFired = date.getTime());
-            LeanbackRecurringActions.data.data.whos_watching_fullscreen_zero_accounts &&
-                (LeanbackRecurringActions.data.data.whos_watching_fullscreen_zero_accounts.lastFired = date.getTime());
-            LeanbackRecurringActions.data.data["startup-screen-signed-out-welcome-back"] &&
-                (LeanbackRecurringActions.data.data["startup-screen-signed-out-welcome-back"].lastFired = date.getTime());
-            localStorage['yt.leanback.default::recurring_actions'] = JSON.stringify(LeanbackRecurringActions);
-        } catch (err) {
-            console.warn('[disableWhosWatching] Failed to disable who\'s watching menu:', err);
-        }
-    } else {
-        try {
-            // Do nothing if the last fired action is less than 2 hours ago.
-            if (
-                date.getTime() - LeanbackRecurringActions.data.data["startup-screen-account-selector-with-guest"]?.lastFired > 0 &&
-                date.getTime() - LeanbackRecurringActions.data.data["startup-screen-account-selector-with-guest"]?.lastFired < 2 * 60 * 60 * 1000 &&
-                !shouldPermanentlyEnable
-            ) {
-                return;
-            }
-
-            function setActions() {
-                try {
-                    LeanbackRecurringActions.data.data["startup-screen-account-selector-with-guest"] &&
-                        (LeanbackRecurringActions.data.data["startup-screen-account-selector-with-guest"].lastFired = date.getTime());
-                    LeanbackRecurringActions.data.data.whos_watching_fullscreen_zero_accounts &&
-                        (LeanbackRecurringActions.data.data.whos_watching_fullscreen_zero_accounts.lastFired = date.getTime());
-                    LeanbackRecurringActions.data.data["startup-screen-signed-out-welcome-back"] &&
-                        (LeanbackRecurringActions.data.data["startup-screen-signed-out-welcome-back"].lastFired = date.getTime());
-                    localStorage['yt.leanback.default::recurring_actions'] = JSON.stringify(LeanbackRecurringActions);
-                } catch (err) {
-                    console.warn('[disableWhosWatching] setActions failed:', err);
-                }
-            }
-
-            setActions();
-            if (shouldPermanentlyEnable) {
-                date.setDate(date.getDate() - 7);
-                setActions();
-                interval = setInterval(setActions, 60 * 1000);
-            } else if (interval) {
-                clearInterval(interval);
-            }
-        } catch (err) {
-            console.warn('[disableWhosWatching] Failed to enable who\'s watching menu:', err);
-        }
+        // 7 days ahead is enough, as this runs every time the app launches.
+        setLastFired(now + WEEK_MS);
+        return;
     }
+    if (shouldPermanentlyEnable) {
+        // Long enough ago that YouTube always considers the screens due.
+        setLastFired(now - WEEK_MS);
+        interval = setInterval(() => setLastFired(now - WEEK_MS), 60 * 1000);
+        return;
+    }
+    // Do nothing if the last fired action is less than 2 hours ago.
+    const ago = now - data['startup-screen-account-selector-with-guest']?.lastFired;
+    if (ago > 0 && ago < 2 * 60 * 60 * 1000) return;
+    setLastFired(now);
 }
 
 /**
@@ -225,9 +206,9 @@ function disableWhosWatching(value) {
  */
 function watchAfterSettling() {
     try {
-        const raw = localStorage['yt.leanback.default::recurring_actions'];
-        if (!raw) return;
-        const data = (JSON.parse(raw).data || {}).data || {};
+        const stored = readRecurringActions();
+        if (!stored) return;
+        const data = stored.data.data;
         // This function runs at module load, before the startup screens fire,
         // so what is read here describes the state they will fire from. The
         // one that produces the screen fires during startup, and the reading
